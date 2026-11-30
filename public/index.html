@@ -1,0 +1,16 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>柯南AI</title><link rel="stylesheet" href="/style.css"></head><body>
+<aside><div class="logo">🕵️ 柯南AI</div>
+<button onclick="newChat()">＋ 新对话</button>
+<button onclick="show('plus')">⭐ 获取 Plus</button>
+<button onclick="show('doubao')">豆包订阅</button>
+<button onclick="show('settings')">⚙️ 设置</button>
+<button onclick="show('admin')">🛡 管理后台</button>
+<div id="history"></div>
+<button onclick="logout()">退出登录</button></aside>
+<main><header><span id="modelLabel">模型</span><button class="pill" onclick="show('plus')">⭐ 获取 Plus</button></header>
+<div id="chat"></div>
+<div id="composer"><input id="input" placeholder="给柯南AI发送消息…" onkeydown="if(event.key==='Enter')send()"><button id="sendBtn" onclick="send()">发送</button></div>
+<div id="panel" style="display:none"></div>
+</main>
+<script src="/app.js"></script></body></html>
