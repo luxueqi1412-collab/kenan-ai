@@ -81,8 +81,18 @@ function applyTheme() {
 async function saveSettings(patch) {
   settings = { ...settings, ...patch };
   applyTheme();
-  try { const d = await api('/api/me/settings', { method: 'POST', body: JSON.stringify(patch) }); settings = d.settings; applyTheme(); }
+  try { const d = await api('/api/me/settings', { method: 'POST', body: JSON.stringify(patch) }); settings = d.settings; applyTheme(); cacheLocal(); }
   catch (e) { toast('保存失败：' + e.message); }
+}
+// 本地缓存：刷新后先用上次的设置/模型画首屏，不等网络；账号数据回来后再用真实值重画。
+function cacheLocal() {
+  try {
+    localStorage.setItem('kenan_settings', JSON.stringify(settings));
+    if (curModel) localStorage.setItem('kenan_model', curModel);
+  } catch {}
+}
+function loadCachedSettings() {
+  try { return JSON.parse(localStorage.getItem('kenan_settings') || '{}') || {}; } catch { return {}; }
 }
 function logout() { localStorage.removeItem('kenan_token'); location.reload(); }
 function toggleSidebar(open) {
@@ -234,6 +244,7 @@ async function doPhoneLogin() {
 }
 
 // ---------- 初始化 ----------
+// 首屏不等网络：先用本地缓存画出界面，再并行拉取模型列表和账号数据（原来是串行等两段网络，内容分阶段慢慢出现）。
 async function init() {
   $('#sbSearchBtn').innerHTML = I.search;
   $('#newChatIco').innerHTML = I.newChat;
@@ -262,20 +273,42 @@ async function init() {
   $('#chipSearch').onclick = () => toast('公开版暂不支持网络搜索');
   $('#chipResearch').onclick = () => setDeepThink(!deepThink);
   $('#sendBtn').onclick = () => send();
+  $('#settingsOverlay').addEventListener('click', e => { if (e.target === $('#settingsOverlay')) closeSettings(); });
   const input = $('#input');
   input.addEventListener('input', () => { autoGrow(); updateSendBtn(); });
   input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
-  try { models = (await (await fetch('/api/models')).json()).models || []; } catch { models = []; }
-  curModel = models[0]?.id || '';
-  deepThink = (settings.thinking || 'ultra') === 'ultra';
-  if (!token) { renderWelcome(); return; }
-  try {
-    const d = await api('/api/me');
-    me = d.user; settings = d.settings || {}; usage = d.usage; logins = d.logins || [];
-    applyTheme();
-    deepThink = (settings.thinking || 'ultra') === 'ultra';
-    enterChat();
-  } catch { renderWelcome(); }
+  // 立即首屏：缓存的设置/模型先画出欢迎页或聊天空态（含问候与建议卡片），不等网络
+  settings = loadCachedSettings();
+  applyTheme();
+  curModel = localStorage.getItem('kenan_model') || '';
+  deepThink = settings.thinking === 'ultra';
+  if (token) { showView('chat'); renderSidebar(); renderTopbar(); renderModeUI(); newChat(); }
+  else { renderWelcome(); }
+  // 并行拉取模型列表和账号数据
+  const [mRes, meRes] = await Promise.allSettled([
+    fetch('/api/models').then(r => r.json()),
+    token ? api('/api/me') : Promise.resolve(null),
+  ]);
+  if (mRes.status === 'fulfilled') models = mRes.value.models || [];
+  if (!token) return;
+  if (meRes.status !== 'fulfilled') { renderWelcome(); return; }
+  const d = meRes.value;
+  me = d.user; settings = d.settings || {}; usage = d.usage; logins = d.logins || [];
+  cacheLocal();
+  applyTheme();
+  // 思考强度默认改为轻量：只有用户明确选过超高才保留超高（服务端旧默认值是 ultra，这里做一次静默迁移）
+  if (!localStorage.getItem('kenan_thinking_chosen') && settings.thinking === 'ultra') {
+    settings.thinking = 'low';
+    api('/api/me/settings', { method: 'POST', body: JSON.stringify({ thinking: 'low' }) })
+      .then(r => { settings = r.settings; cacheLocal(); }).catch(() => {});
+  }
+  deepThink = settings.thinking === 'ultra';
+  // 恢复上次选的模型（服务端设置优先，本地缓存兜底；被锁定的模型不恢复）
+  const savedModel = settings.model || localStorage.getItem('kenan_model') || '';
+  const sm = models.find(m => m.id === savedModel);
+  if (sm && !modelLocked(sm)) curModel = sm.id;
+  else if (!models.some(m => m.id === curModel)) curModel = models[0]?.id || '';
+  enterChat();
 }
 function autoGrow() { const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px'; }
 function updateSendBtn() {
@@ -341,7 +374,7 @@ function openModelMenu() {
         <span class="m-desc">${esc(m.label)}${locked ? ' · 需升级后使用' : ''}</span></span>
       ${m.id === curModel ? `<span class="m-check">✓</span>` : ''}</button>`;
   }
-  const th = settings.thinking || 'ultra';
+  const th = settings.thinking || 'low';
   html += `<div class="menu-sec">思考强度</div><div class="think-row">${['low', 'standard', 'high', 'ultra'].map(t =>
     `<button class="think-pill ${th === t ? 'on' : ''}" data-think="${t}">${{ low: '低', standard: '标准', high: '高', ultra: '超高' }[t]}</button>`).join('')}</div>`;
   html += `<div class="menu-sec">免费账号可使用免费模型；Plus / 豆包高级模型需升级后使用。</div>`;
@@ -351,9 +384,12 @@ function openModelMenu() {
     closeMenu();
     if (modelLocked(m)) { toast('该模型需要升级'); openSettings(m.tier === 'doubao' ? 'doubao' : 'plus'); return; }
     curModel = m.id; renderTopbar();
+    localStorage.setItem('kenan_model', m.id);
+    saveSettings({ model: m.id });
   });
   $('#popMenu').querySelectorAll('[data-think]').forEach(b => b.onclick = async () => {
     closeMenu();
+    localStorage.setItem('kenan_thinking_chosen', '1');
     await saveSettings({ thinking: b.dataset.think });
     deepThink = b.dataset.think === 'ultra';
     renderModeUI();
@@ -455,6 +491,7 @@ function setMode(m) {
 }
 function setDeepThink(on) {
   deepThink = on;
+  localStorage.setItem('kenan_thinking_chosen', '1');
   saveSettings({ thinking: on ? 'ultra' : 'standard' });
   renderModeUI();
   toast(on ? '已开启深入思考（超高）' : '已关闭深入思考');
@@ -587,7 +624,12 @@ const SET_ITEMS = [
 function openSettings(page) {
   settingsStack = [];
   $('#settingsOverlay').style.display = '';
-  renderSettings(page || 'main');
+  try { renderSettings(page || 'main'); }
+  catch (e) { console.error(e); $('#settingsOverlay').style.display = 'none'; toast('设置打开失败：' + e.message); }
+}
+function closeSettings() {
+  settingsStack = [];
+  $('#settingsOverlay').style.display = 'none';
 }
 function settingsBack() {
   if (settingsStack.length) { settingsStack.pop(); renderSettings(settingsStack.pop() || 'main'); }
@@ -598,8 +640,9 @@ function setTop(title, onBack) {
 }
 function renderSettings(page) {
   const el = $('#settingsInner');
-  if (page !== 'main') settingsStack.push(page);
-  if (page === 'main') return renderSettingsMain(el);
+  try {
+    if (page !== 'main') settingsStack.push(page);
+    if (page === 'main') return renderSettingsMain(el);
   const pages = {
     account: renderAccount, customize: renderCustomize, general: renderGeneral, usage: renderUsage,
     voice: renderVoice, notifications: renderNotifications, security: renderSecurity, storage: renderStorage,
@@ -619,7 +662,14 @@ function renderSettings(page) {
     help: () => genericPage(el, '帮助与支持', '遇到问题请联系站长。公开版说明见仓库 README。'),
     legal: () => genericPage(el, '法律信息', '柯南AI 公开版。服务由站长部署与运营。'),
   };
-  (pages[page] || (() => genericPage(el, page, '公开版暂未提供此功能。')))();
+  // 注意：子页渲染函数必须拿到 el（之前这里漏传，导致 el 为 undefined、全部子页抛错：直接进子页是白屏，从列表进是点不动）。
+  (pages[page] || (() => genericPage(el, page, '公开版暂未提供此功能。')))(el);
+  } catch (e) {
+    console.error(e);
+    if (page !== 'main') settingsStack.pop();
+    el.innerHTML = setTop('设置') + `<div class="set-card"><div class="kv"><div class="k">这个页面打不开</div><div class="v">${esc(e.message || '未知错误')}</div><button class="btn-wide" onclick="settingsBack()">返回</button></div></div>`;
+    toast('页面加载失败：' + (e.message || '未知错误'));
+  }
 }
 function genericPage(el, title, text) {
   el.innerHTML = setTop(title) + `<div class="set-card"><div class="kv"><div class="v">${esc(text)}</div></div></div>`;
