@@ -1,0 +1,23 @@
+# Render 免费层部署（见 DEPLOY.md）。注意：免费服务 15 分钟无流量会休眠，
+# 首次访问约需 30-60 秒唤醒；免费 Postgres 30 天后过期，本项目因此默认不用它，
+# 数据库请用 Turso 免费层（见 .env.example），或接受本地 SQLite 文件随部署丢失。
+services:
+  - type: web
+    name: kenan-ai-public
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: LLM_PROVIDER
+        value: groq
+      - key: GROQ_API_KEY
+        sync: false
+      - key: DATABASE_PATH
+        value: ./data/kenan.db

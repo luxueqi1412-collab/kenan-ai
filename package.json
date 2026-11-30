@@ -1,0 +1,1 @@
+{"description":"柯南AI 公开版骨架：标准 Node 后端 + SQLite，前端为 ChatGPT 风格聊天界面。聊天/图片/视频/登录全部走标准 API，密钥由部署者通过环境变量提供，代码里没有任何密钥。","engines":{"node":">=22"},"license":"MIT","main":"server.js","name":"kenan-ai-public","scripts":{"start":"node server.js","test":"node --test test/"},"type":"module","version":"0.1.0"}
