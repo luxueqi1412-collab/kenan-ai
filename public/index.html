@@ -1,16 +1,100 @@
-<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>柯南AI</title><link rel="stylesheet" href="/style.css"></head><body>
-<aside><div class="logo">🕵️ 柯南AI</div>
-<button onclick="newChat()">＋ 新对话</button>
-<button onclick="show('plus')">⭐ 获取 Plus</button>
-<button onclick="show('doubao')">豆包订阅</button>
-<button onclick="show('settings')">⚙️ 设置</button>
-<button onclick="show('admin')">🛡 管理后台</button>
-<div id="history"></div>
-<button onclick="logout()">退出登录</button></aside>
-<main><header><span id="modelLabel">模型</span><button class="pill" onclick="show('plus')">⭐ 获取 Plus</button></header>
-<div id="chat"></div>
-<div id="composer"><input id="input" placeholder="给柯南AI发送消息…" onkeydown="if(event.key==='Enter')send()"><button id="sendBtn" onclick="send()">发送</button></div>
-<div id="panel" style="display:none"></div>
-</main>
-<script src="/app.js"></script></body></html>
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>柯南AI</title>
+<link rel="icon" href="/conan.jpg">
+<link rel="apple-touch-icon" href="/conan.jpg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app">
+  <!-- 侧边栏 -->
+  <div class="sb-backdrop" id="sbBackdrop" onclick="toggleSidebar(false)"></div>
+  <aside class="sidebar" id="sidebar">
+    <div class="sb-top">
+      <span class="sb-title">ChatGPT</span>
+      <button class="icon-btn" id="sbSearchBtn" title="搜索" aria-label="搜索"></button>
+    </div>
+    <div class="sb-search" id="sbSearch"><input id="sbSearchInput" placeholder="搜索对话" oninput="filterHistory(this.value)"></div>
+    <nav class="sb-nav" id="sbNav"></nav>
+    <div class="sb-divider"></div>
+    <div class="sb-history" id="history"></div>
+    <div class="sb-bottom">
+      <button class="btn-newchat" id="btnNewChat"><span id="newChatIco"></span>聊天</button>
+      <button class="btn-gear" id="btnGear" title="设置" aria-label="设置"></button>
+    </div>
+  </aside>
+
+  <!-- 主区 -->
+  <main class="main" id="mainView">
+    <header class="topbar">
+      <div class="col">
+        <div class="tb-left">
+          <button class="icon-btn tb-burger" id="btnBurger" aria-label="菜单"></button>
+          <button class="model-btn" id="modelBtn"><span id="modelBtnLabel">ChatGPT</span><span id="modelBtnChev"></span></button>
+          <span class="tb-conv-title" id="convTitle"></span>
+        </div>
+        <div class="tb-right">
+          <button class="plus-pill" id="plusPill"></button>
+          <button class="icon-btn" id="btnShare" title="分享" aria-label="分享"></button>
+          <button class="tb-text-btn" id="btnTemp">临时聊天</button>
+          <button class="tb-avatar" id="btnAvatar" title="设置" aria-label="设置"></button>
+        </div>
+      </div>
+    </header>
+    <div class="chat-scroll" id="chatScroll">
+      <div class="chat-inner" id="chat"></div>
+      <div class="disclaimer">ChatGPT 也可能会犯错。请核查重要信息。</div>
+    </div>
+    <div class="composer-wrap" id="composerWrap">
+      <div class="composer">
+        <div class="composer-box">
+          <textarea id="input" rows="1" placeholder="给 ChatGPT 发送消息"></textarea>
+          <div class="mode-chips" id="modeChips"></div>
+          <div class="video-dur" id="videoDur" style="display:none"></div>
+          <div class="composer-row">
+            <button class="plus-btn" id="btnPlus" title="添加" aria-label="添加"></button>
+            <button class="quick-chip" id="chipImage">图片</button>
+            <button class="quick-chip" id="chipVideo">视频</button>
+            <button class="quick-chip hide-sm" id="chipSearch">搜索</button>
+            <button class="quick-chip hide-sm" id="chipResearch">深度研究</button>
+            <span class="spacer"></span>
+            <button class="mic-btn" id="btnMic" title="语音输入" aria-label="语音输入"></button>
+            <button class="voice-btn" id="btnVoice" title="语音模式" aria-label="语音模式" style="display:none"></button>
+            <button class="send-btn" id="sendBtn" title="发送" aria-label="发送" style="display:none"></button>
+          </div>
+          <div class="send-error" id="sendError" style="display:none"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- 欢迎页 -->
+<div class="welcome" id="welcome" style="display:none">
+  <div class="w-mid">
+    <img class="avatar-big" src="/conan.jpg" alt="柯南AI">
+    <h1>ChatGPT</h1>
+  </div>
+  <div class="w-btns" id="welcomeBtns"></div>
+</div>
+
+<!-- 登录页 -->
+<div class="login-page" id="loginPage" style="display:none">
+  <button class="back-home" id="btnBackHome">← 主页</button>
+  <div class="login-box" id="loginBox"></div>
+</div>
+
+<!-- 设置页（全屏覆盖） -->
+<div class="settings-overlay" id="settingsOverlay" style="display:none">
+  <div class="settings-inner" id="settingsInner"></div>
+</div>
+
+<div id="menuRoot"></div>
+<div id="modalRoot"></div>
+<div id="toast"></div>
+<script src="/app.js"></script>
+</body>
+</html>

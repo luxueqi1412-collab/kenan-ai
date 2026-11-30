@@ -1,65 +1,887 @@
-// 柯南AI 公开版前端骨架：登录 / 对话 / 设置 / 订阅 / 管理后台。
-// 注意：本骨架不包含 Muse 原应用的数据；部署后所有人都要重新注册。
-let token = localStorage.getItem('kenan_token') || '';
-let me = null, models = [], curModel = '', convId = null;
+// 柯南AI 公开版前端 —— 按 Muse 原版 artifact（chatgpttong-kuan-ai）界面复刻。
+// 只调 server.js 已有的真实接口；没有后端支持的功能只做界面展示并明确提示，不假装可用。
 const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const svg = (p, s = 22) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
+const I = {
+  search: svg('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>'),
+  image: svg('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-3.5-3.5L6 23"/>'),
+  books: svg('<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>'),
+  sliders: svg('<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M1 14h6M9 8h6M17 16h6"/>'),
+  folder: svg('<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>'),
+  globe: svg('<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>'),
+  grid: svg('<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/>'),
+  newChat: svg('<rect x="3" y="3" width="18" height="18" rx="5"/><path d="M12 8v8M8 12h8"/>', 20),
+  gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>', 22),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  mic: svg('<path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8"/>', 20),
+  send: svg('<path d="M12 19V5M5 12l7-7 7 7"/>', 18),
+  chevD: svg('<path d="M6 9l6 6 6-6"/>', 16),
+  chevR: svg('<path d="M9 18l6-6-6-6"/>', 18),
+  back: svg('<path d="M19 12H5M12 19l-7-7 7-7"/>', 22),
+  x: svg('<path d="M18 6L6 18M6 6l12 12"/>', 16),
+  check: svg('<path d="M20 6L9 17l-5-5"/>', 16),
+  copy: svg('<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', 16),
+  up: svg('<path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/>', 16),
+  down: svg('<g transform="translate(0,24) scale(1,-1)"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></g>', 16),
+  regen: svg('<path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>', 16),
+  share: svg('<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/>', 20),
+  spark: svg('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/>', 14),
+  bulb: svg('<path d="M12 2a7 7 0 0 1 7 7c0 2.4-1.2 4.2-2.6 5.6-.9.9-1.4 2.1-1.4 3.4H9c0-1.3-.5-2.5-1.4-3.4C6.2 13.2 5 11.4 5 9a7 7 0 0 1 7-7z"/><path d="M9 21h6"/>'),
+  camera: svg('<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>'),
+  file: svg('<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M13 2v7h7"/>'),
+  puzzle: svg('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/>'),
+  cap: svg('<path d="M22 10L12 5 2 10l10 5 10-5z"/><path d="M6 12v5c0 1.7 2.7 3 6 3s6-1.3 6-3v-5"/>', 24),
+  pen: svg('<path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/>', 20),
+  lock: svg('<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>', 18),
+  logout: svg('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>', 20),
+  bell: svg('<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>', 20),
+  shield: svg('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>', 20),
+  db: svg('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>', 20),
+  eye: svg('<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>', 20),
+  clock: svg('<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>', 20),
+  wallet: svg('<path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4z"/>', 20),
+  key: svg('<path d="M21 2l-2 2m-7.6 7.6a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L19 3.5m-3.5 3.5L18 9.5"/>', 20),
+  gift: svg('<rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v7h14v-7M12 8s-1.5-5-4.5-5C5 3 4 5 5.5 6.5 7 8 12 8 12 8zm0 0s1.5-5 4.5-5C19 3 20 5 18.5 6.5 17 8 12 8 12 8z"/>', 20),
+  help: svg('<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/>', 20),
+  info: svg('<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>', 20),
+  menu: svg('<path d="M3 6h18M3 12h18M3 18h18"/>'),
+  wave: svg('<path d="M2 13a2 2 0 0 0 2-2V7a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0V4a2 2 0 0 1 4 0v13a2 2 0 0 0 4 0v-4a2 2 0 0 1 2-2"/>', 18),
+  code: svg('<path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/>', 20),
+  msg: svg('<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>', 20),
+  phone: svg('<rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/>', 20),
+  chart: svg('<path d="M3 3v18h18"/><path d="M7 15l4-6 4 3 5-8"/>', 20),
+};
+
+// ---------- 状态 ----------
+let token = localStorage.getItem('kenan_token') || '';
+let me = null, settings = {}, usage = null, logins = [], models = [], convs = [];
+let curModel = '', convId = null, convTitle = '', mode = 'chat'; // chat | image | video
+let deepThink = false, searchOn = false, videoDur = 5, lastUserMsg = '';
+let settingsStack = [];
+const ACCENTS = { blue: '#2563eb', purple: '#7c5cff', green: '#10a37f', orange: '#ea580c', pink: '#db2777', red: '#dc2626', black: '#0d0d0d' };
+const ACCENT_NAMES = { blue: '蓝', purple: '紫', green: '绿', orange: '橙', pink: '粉', red: '红', black: '黑' };
+
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(opts.headers || {}) } });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.message || j.error || ('请求失败 ' + r.status));
   return j;
 }
-async function init() {
-  models = (await fetch('/api/models').then(r => r.json())).models;
-  curModel = models[0].id;
-  $('#modelLabel').innerHTML = '<select id="modelSel" onchange="curModel=this.value">' + models.map(m => `<option value="${m.id}">${m.label}${m.tier !== 'free' ? ' 🔒' : ''}</option>`).join('') + '</select>';
-  if (!token) return loginView();
-  try { const d = await api('/api/me'); me = d.user; renderHistory(); $('#chat').innerHTML = '<div class="msg">你好，我是柯南AI。先选模型、再发消息。免费版每月 100 次，Plus 1000 次，豆包高级 60000 额度。</div>'; }
-  catch { loginView(); }
+function toast(msg, ms = 2600) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), ms);
 }
-function loginView() {
-  $('#chat').innerHTML = `<div class="panel"><h2>登录 柯南AI</h2>
-  <div class="card"><input id="acc" placeholder="邮箱 / 账号" style="width:100%;padding:10px;margin:6px 0">
-  <input id="pw" type="password" placeholder="密码（至少 6 位）" style="width:100%;padding:10px;margin:6px 0">
-  <button onclick="doLogin()">登录</button> <button onclick="doRegister()">注册</button></div>
-  <p class="muted">微信 / QQ / Google 登录、手机验证码登录：需站长在服务器配好 AppID / 短信凭证后才可用，未配置时按钮会明确提示。本骨架不含任何演示登录。</p>
-  <p class="muted">公开版说明：聊天走站长配置的 Groq / Gemini 等标准 API；免费额度有限，超限会提示 429。</p></div>`;
+function applyTheme() {
+  const th = settings.theme || 'system';
+  const dark = th === 'dark' || (th === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  if (settings.accent && ACCENTS[settings.accent]) document.documentElement.style.setProperty('--brand', ACCENTS[settings.accent]);
 }
-async function doLogin() { try { const d = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ account: $('#acc').value, password: $('#pw').value }) }); token = d.token; localStorage.setItem('kenan_token', token); location.reload(); } catch (e) { alert(e.message); } }
-async function doRegister() { try { const d = await api('/api/auth/register', { method: 'POST', body: JSON.stringify({ account: $('#acc').value, password: $('#pw').value }) }); token = d.token; localStorage.setItem('kenan_token', token); if (d.isAdmin) alert('你是第一位注册用户，即站长。管理后台需另设 ADMIN_PASSWORD。'); location.reload(); } catch (e) { alert(e.message); } }
+async function saveSettings(patch) {
+  settings = { ...settings, ...patch };
+  applyTheme();
+  try { const d = await api('/api/me/settings', { method: 'POST', body: JSON.stringify(patch) }); settings = d.settings; applyTheme(); }
+  catch (e) { toast('保存失败：' + e.message); }
+}
 function logout() { localStorage.removeItem('kenan_token'); location.reload(); }
-async function renderHistory() { try { const d = await api('/api/conversations'); $('#history').innerHTML = d.conversations.map(c => `<button onclick="openConv('${c.id}')">${c.title}</button>`).join(''); } catch {} }
-function newChat() { convId = null; $('#chat').innerHTML = ''; $('#panel').style.display = 'none'; $('#chat').style.display = ''; }
-async function openConv(id) { convId = id; const d = await api('/api/conversations/' + id); $('#chat').innerHTML = d.messages.map(m => msgHtml(m)).join(''); }
-function msgHtml(m) { return `<div class="msg ${m.role}">${m.thinking ? `<div class="thinking">思考过程：${m.thinking}</div>` : ''}<span>${m.content.replace(/</g, '&lt;')}</span></div>`; }
-async function send() {
-  const v = $('#input').value.trim(); if (!v) return;
-  $('#input').value = ''; $('#sendBtn').disabled = true;
-  $('#chat').innerHTML += `<div class="msg user"><span>${v.replace(/</g, '&lt;')}</span></div><div class="msg" id="wait">思考中…（深度思考模式）</div>`;
+function toggleSidebar(open) {
+  $('#sidebar').classList.toggle('open', open);
+  $('#sbBackdrop').classList.toggle('show', open);
+}
+
+// ---------- 轻量 Markdown（无依赖） ----------
+function md(src) {
+  let s = esc(src);
+  const blocks = [];
+  s = s.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    blocks.push(`<pre><div class="code-head"><span>${esc(lang || 'code')}</span><button data-copy-code="${blocks.length}">复制代码</button></div><code>${code.replace(/^\n|\n$/g, '')}</code></pre>`);
+    return `\u0000${blocks.length - 1}\u0000`;
+  });
+  s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  s = s.replace(/^### (.*)$/gm, '<h3>$1</h3>').replace(/^## (.*)$/gm, '<h2>$1</h2>').replace(/^# (.*)$/gm, '<h1>$1</h1>');
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  s = s.replace(/^&gt; (.*)$/gm, '<blockquote>$1</blockquote>');
+  s = s.replace(/^---$/gm, '<hr>');
+  const lines = s.split('\n');
+  let html = '', inUl = false, inOl = false, para = [];
+  const flush = () => { if (para.length) { html += '<p>' + para.join('<br>') + '</p>'; para = []; } };
+  const closeLists = () => { if (inUl) { html += '</ul>'; inUl = false; } if (inOl) { html += '</ol>'; inOl = false; } };
+  for (const ln of lines) {
+    const mUl = ln.match(/^[-*] (.*)$/), mOl = ln.match(/^\d+[.)] (.*)$/);
+    if (ln.startsWith('\u0000')) { flush(); closeLists(); html += blocks[+ln.replace(/\u0000/g, '')] || ''; continue; }
+    if (/^<(h[123]|pre|blockquote|hr)/.test(ln)) { flush(); closeLists(); html += ln; continue; }
+    if (mUl) { flush(); if (!inUl) { closeLists(); html += '<ul>'; inUl = true; } html += '<li>' + mUl[1] + '</li>'; continue; }
+    if (mOl) { flush(); if (!inOl) { closeLists(); html += '<ol>'; inOl = true; } html += '<li>' + mOl[1] + '</li>'; continue; }
+    if (!ln.trim()) { flush(); closeLists(); continue; }
+    para.push(ln);
+  }
+  flush(); closeLists();
+  return html;
+}
+
+// ---------- 菜单 / 弹窗 ----------
+function closeMenu() { $('#menuRoot').innerHTML = ''; }
+function openMenu(html, anchor, cls = '') {
+  const r = anchor.getBoundingClientRect();
+  $('#menuRoot').innerHTML = `<div class="menu ${cls}" id="popMenu">${html}</div>`;
+  const m = $('#popMenu');
+  const mw = m.offsetWidth, mh = m.offsetHeight;
+  let x = Math.min(r.left, innerWidth - mw - 8), y = r.bottom + 6;
+  if (y + mh > innerHeight - 8) y = Math.max(8, r.top - mh - 6);
+  m.style.left = Math.max(8, x) + 'px'; m.style.top = y + 'px';
+  m.style.position = 'fixed';
+}
+document.addEventListener('click', e => {
+  if (!e.target.closest('.menu') && !e.target.closest('#modelBtn') && !e.target.closest('#btnPlus')) closeMenu();
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { closeMenu(); closeModal(); if ($('#settingsOverlay').style.display !== 'none') settingsBack(); }
+});
+function openModal(html, wide) {
+  $('#modalRoot').innerHTML = `<div class="modal-backdrop" onclick="if(event.target===this)closeModal()"><div class="modal${wide ? ' wide' : ''}">${html}</div></div>`;
+}
+function closeModal() { $('#modalRoot').innerHTML = ''; }
+function showCopied() { toast('已复制'); }
+
+// ---------- 视图切换 ----------
+function showView(v) {
+  $('#app').style.display = v === 'chat' ? '' : 'none';
+  $('#welcome').style.display = v === 'welcome' ? '' : 'none';
+  $('#loginPage').style.display = v === 'login' ? '' : 'none';
+  if (v === 'chat') toggleSidebar(false);
+}
+
+// ---------- 欢迎页 ----------
+function renderWelcome() {
+  showView('welcome');
+  const last = localStorage.getItem('kenan_last_account') || '';
+  const initial = last ? esc(last.trim()[0].toUpperCase()) : '';
+  $('#welcomeBtns').innerHTML = `
+    <button class="w-btn dark" onclick="showLogin(${last ? `'${esc(last)}'` : `''`})">
+      ${last ? `<span class="w-av">${initial}</span><span><span class="w-t1">继续使用此账户</span><br><span class="w-t2">${esc(last)}</span></span>` : `<span style="flex:1;text-align:center">继续使用此账户</span>`}
+    </button>
+    <button class="w-btn light" onclick="oauthLogin('google')"><span style="font-weight:700"><span style="color:#4285F4">G</span><span style="color:#EA4335">o</span><span style="color:#FBBC05">o</span><span style="color:#4285F4">g</span><span style="color:#34A853">l</span><span style="color:#EA4335">e</span></span> 使用 Google 账户继续</button>
+    <button class="w-btn light" onclick="showLogin('')">换种方式登录</button>`;
+}
+async function oauthLogin(kind) {
+  try { const d = await api('/api/auth/oauth?kind=' + kind); toast('即将跳转到授权页…'); location.href = d.authorize_url; }
+  catch (e) { toast(e.message); }
+}
+
+// ---------- 登录页 ----------
+let loginMode = 'login'; // login | register
+let loginTab = 'email';  // email | phone
+function showLogin(prefill) {
+  showView('login');
+  renderLoginBox(prefill || '');
+}
+function renderLoginBox(prefill) {
+  const isReg = loginMode === 'register';
+  $('#loginBox').innerHTML = `
+    <img class="avatar-md" src="/conan.jpg" alt="柯南AI">
+    <h2>${isReg ? '创建账号' : '欢迎回来'}</h2>
+    <p class="sub">${isReg ? '注册后即可开始聊天，记录按账号单独保存。' : '登录后继续你的对话'}</p>
+    <div class="seg">
+      <button class="${loginTab === 'email' ? 'on' : ''}" onclick="setLoginTab('email')">邮箱登录</button>
+      <button class="${loginTab === 'phone' ? 'on' : ''}" onclick="setLoginTab('phone')">手机号验证码登录</button>
+    </div>
+    ${loginTab === 'email' ? `
+      <input class="f-input" id="lgAcc" placeholder="邮箱地址" value="${esc(prefill)}">
+      <input class="f-input" id="lgPw" type="password" placeholder="${isReg ? '设置密码（至少 6 位）' : '密码'}">
+      ${isReg ? `<input class="f-input" id="lgName" placeholder="昵称（可选）">` : ''}
+      <button class="btn-primary" onclick="doEmailAuth()">${isReg ? '注册并登录' : '登录'}</button>
+      <p style="margin:16px 0 0"><a class="link-green" href="javascript:void(0)" onclick="toggleLoginMode()">${isReg ? '已有账号？直接登录' : '还没有账号？注册新账号'}</a></p>` : `
+      <input class="f-input" id="lgPhone" placeholder="手机号（11 位）" inputmode="tel">
+      <div class="code-row"><input class="f-input" id="lgCode" placeholder="6 位验证码" inputmode="numeric"><button class="code-btn" id="btnCode" onclick="sendPhoneCode()">获取验证码</button></div>
+      <button class="btn-primary" onclick="doPhoneLogin()">登录</button>
+      <p style="margin:16px 0 0"><a class="link-green" href="javascript:void(0)" onclick="setLoginTab('email')">改用邮箱登录</a></p>`}
+    <div class="divider">或用以下方式登录</div>
+    <button class="social-btn" onclick="oauthLogin('wechat')"><span class="s-ico" style="color:#07c160">${I.msg}</span>微信登录</button>
+    <button class="social-btn" onclick="oauthLogin('qq')"><span class="s-ico" style="background:#12b7f5;color:#fff;border-radius:50%;font-size:12px;font-weight:700">QQ</span>QQ 登录</button>
+    <button class="social-btn" onclick="oauthLogin('google')"><span class="s-ico" style="font-weight:700"><span style="color:#4285F4">G</span><span style="color:#EA4335">o</span><span style="color:#FBBC05">o</span><span style="color:#4285F4">g</span><span style="color:#34A853">l</span><span style="color:#EA4335">e</span></span>Google 登录</button>
+    <p class="login-note">第三方授权不接触你的密码。验证码 5 分钟内有效，登录状态保持 30 天。<br>微信 / QQ / Google 登录与手机验证码登录需站长在服务器配好凭证后才可用，未配置时会明确提示。</p>`;
+  $('#btnBackHome').onclick = () => renderWelcome();
+}
+function setLoginTab(t) { loginTab = t; renderLoginBox($('#lgAcc')?.value || ''); }
+function toggleLoginMode() { loginMode = loginMode === 'login' ? 'register' : 'login'; renderLoginBox($('#lgAcc')?.value || ''); }
+async function doEmailAuth() {
+  const account = $('#lgAcc').value.trim(), password = $('#lgPw').value;
+  if (!account || password.length < 6) return toast('账号或密码无效（密码至少 6 位）');
   try {
-    const d = await api('/api/chat', { method: 'POST', body: JSON.stringify({ message: v, model: curModel, conversationId: convId }) });
-    convId = d.conversationId; document.getElementById('wait').outerHTML = msgHtml({ role: 'assistant', content: d.text, thinking: d.thinking });
-    renderHistory();
-  } catch (e) { document.getElementById('wait').textContent = '发送失败：' + e.message; }
+    const body = { account, password };
+    if (loginMode === 'register' && $('#lgName').value.trim()) body.name = $('#lgName').value.trim();
+    const d = await api(loginMode === 'register' ? '/api/auth/register' : '/api/auth/login', { method: 'POST', body: JSON.stringify(body) });
+    token = d.token; localStorage.setItem('kenan_token', token); localStorage.setItem('kenan_last_account', account);
+    if (d.isAdmin) toast('你是第一位注册用户，即站长。');
+    location.reload();
+  } catch (e) { toast(e.message); }
+}
+let codeTimer = null;
+async function sendPhoneCode() {
+  const phone = $('#lgPhone').value.trim();
+  if (!/^\d{11}$/.test(phone)) return toast('请输入 11 位手机号');
+  try { await api('/api/auth/phone-code', { method: 'POST', body: JSON.stringify({ phone }) }); toast('验证码已发送'); }
+  catch (e) { toast(e.message); return; }
+  const btn = $('#btnCode'); let n = 60; btn.disabled = true;
+  clearInterval(codeTimer);
+  codeTimer = setInterval(() => { n--; btn.textContent = n + ' 秒后重发'; if (n <= 0) { clearInterval(codeTimer); btn.disabled = false; btn.textContent = '获取验证码'; } }, 1000);
+}
+async function doPhoneLogin() {
+  try { await api('/api/auth/phone-login', { method: 'POST', body: JSON.stringify({ phone: $('#lgPhone').value.trim(), code: $('#lgCode').value.trim() }) }); }
+  catch (e) { toast(e.message); }
+}
+
+// ---------- 初始化 ----------
+async function init() {
+  $('#sbSearchBtn').innerHTML = I.search;
+  $('#newChatIco').innerHTML = I.newChat;
+  $('#btnGear').innerHTML = I.gear;
+  $('#btnBurger').innerHTML = I.menu;
+  $('#modelBtnChev').innerHTML = I.chevD;
+  $('#btnShare').innerHTML = I.share;
+  $('#btnAvatar').textContent = '';
+  $('#btnPlus').innerHTML = I.plus;
+  $('#btnMic').innerHTML = I.mic;
+  $('#btnVoice').innerHTML = I.wave;
+  $('#sendBtn').innerHTML = I.send;
+  $('#btnBurger').onclick = () => toggleSidebar(true);
+  $('#btnGear').onclick = () => openSettings();
+  $('#btnAvatar').onclick = () => openSettings();
+  $('#btnNewChat').onclick = () => { newChat(); toggleSidebar(false); };
+  $('#sbSearchBtn').onclick = () => { const s = $('#sbSearch'); s.classList.toggle('open'); if (s.classList.contains('open')) $('#sbSearchInput').focus(); };
+  $('#modelBtn').onclick = e => { e.stopPropagation(); openModelMenu(); };
+  $('#btnPlus').onclick = e => { e.stopPropagation(); openPlusMenu(); };
+  $('#btnShare').onclick = shareChat;
+  $('#btnTemp').onclick = () => toast('公开版暂不支持临时聊天');
+  $('#btnMic').onclick = () => toast('语音输入需站长配置语音接口');
+  $('#btnVoice').onclick = () => toast('语音模式需站长配置语音接口');
+  $('#chipImage').onclick = () => setMode(mode === 'image' ? 'chat' : 'image');
+  $('#chipVideo').onclick = () => setMode(mode === 'video' ? 'chat' : 'video');
+  $('#chipSearch').onclick = () => toast('公开版暂不支持网络搜索');
+  $('#chipResearch').onclick = () => setDeepThink(!deepThink);
+  $('#sendBtn').onclick = () => send();
+  const input = $('#input');
+  input.addEventListener('input', () => { autoGrow(); updateSendBtn(); });
+  input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+  try { models = (await (await fetch('/api/models')).json()).models || []; } catch { models = []; }
+  curModel = models[0]?.id || '';
+  deepThink = (settings.thinking || 'ultra') === 'ultra';
+  if (!token) { renderWelcome(); return; }
+  try {
+    const d = await api('/api/me');
+    me = d.user; settings = d.settings || {}; usage = d.usage; logins = d.logins || [];
+    applyTheme();
+    deepThink = (settings.thinking || 'ultra') === 'ultra';
+    enterChat();
+  } catch { renderWelcome(); }
+}
+function autoGrow() { const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px'; }
+function updateSendBtn() {
+  const has = $('#input').value.trim().length > 0;
+  $('#sendBtn').style.display = has ? '' : 'none';
+  $('#btnVoice').style.display = has ? 'none' : '';
+}
+init();
+
+// ---------- 聊天主区 ----------
+function enterChat() {
+  showView('chat');
+  renderSidebar();
+  renderTopbar();
+  renderModeUI();
+  newChat();
+  renderHistory();
+}
+function renderSidebar() {
+  const items = [
+    ['image', '图像', () => setMode('image')],
+    ['books', '资料库', () => toast('公开版暂无资料库')],
+    ['sliders', '自定义', () => openSettings('customize')],
+    ['folder', '项目', () => toast('公开版暂不支持项目')],
+    ['globe', 'Remote', () => toast('公开版暂不支持 Remote')],
+    ['grid', '查看更多', () => toast('定时任务 / 插件：公开版暂未提供')],
+  ];
+  $('#sbNav').innerHTML = items.map(([k, label]) => `<button data-nav="${k}">${I[k]}<span>${label}</span></button>`).join('');
+  $('#sbNav').querySelectorAll('button').forEach(b => b.onclick = () => { items.find(x => x[0] === b.dataset.nav)[2](); toggleSidebar(false); });
+  const initial = (me?.name || me?.account || '?').trim()[0]?.toUpperCase() || '?';
+  $('#btnAvatar').innerHTML = me?.avatar ? `<img src="${esc(me.avatar)}">` : initial;
+}
+function renderTopbar() {
+  const m = models.find(x => x.id === curModel);
+  $('#modelBtnLabel').textContent = m ? shortModelLabel(m) : 'ChatGPT';
+  const pill = $('#plusPill');
+  if (me?.plan === 'plus') { pill.className = 'plus-pill purple'; pill.innerHTML = `${I.spark} Plus`; }
+  else if (me?.plan === 'doubao') {
+    pill.className = 'plus-pill';
+    const until = me?.plan_until ? new Date(me.plan_until) : null;
+    pill.innerHTML = `${I.spark} 豆包高级${until ? ' · 到期 ' + (until.getMonth() + 1) + '月' + until.getDate() + '日' : ''}`;
+  } else { pill.className = 'plus-pill'; pill.innerHTML = `${I.spark} 获取 Plus`; }
+  pill.onclick = () => openSettings('plus');
+}
+function shortModelLabel(m) {
+  return m.label.replace(/（.*）/g, '').replace(/\(.*\)/g, '').trim() || m.id;
+}
+function modelLocked(m) {
+  if (!me) return false;
+  const rank = { free: 0, plus: 1, doubao: 2 };
+  return (rank[m.tier] || 0) > (rank[me.plan] || 0);
+}
+function openModelMenu() {
+  if (!models.length) return toast('模型列表加载中…');
+  const tierName = { free: '免费', plus: 'Plus 专属', doubao: '豆包高级专属' };
+  let html = '';
+  for (const m of models) {
+    const locked = modelLocked(m);
+    html += `<button class="m-item" data-model="${m.id}">
+      <span style="flex:1"><span class="m-name">${esc(shortModelLabel(m))}
+        ${m.tier !== 'free' ? `<span class="badge ${m.tier === 'doubao' ? 'purple' : ''}">${tierName[m.tier]}</span>` : ''}
+        ${locked ? `<span class="badge lock">锁定</span>` : ''}</span>
+        <span class="m-desc">${esc(m.label)}${locked ? ' · 需升级后使用' : ''}</span></span>
+      ${m.id === curModel ? `<span class="m-check">✓</span>` : ''}</button>`;
+  }
+  const th = settings.thinking || 'ultra';
+  html += `<div class="menu-sec">思考强度</div><div class="think-row">${['low', 'standard', 'high', 'ultra'].map(t =>
+    `<button class="think-pill ${th === t ? 'on' : ''}" data-think="${t}">${{ low: '低', standard: '标准', high: '高', ultra: '超高' }[t]}</button>`).join('')}</div>`;
+  html += `<div class="menu-sec">免费账号可使用免费模型；Plus / 豆包高级模型需升级后使用。</div>`;
+  openMenu(html, $('#modelBtn'), 'model-menu');
+  $('#popMenu').querySelectorAll('[data-model]').forEach(b => b.onclick = () => {
+    const m = models.find(x => x.id === b.dataset.model);
+    closeMenu();
+    if (modelLocked(m)) { toast('该模型需要升级'); openSettings(m.tier === 'doubao' ? 'doubao' : 'plus'); return; }
+    curModel = m.id; renderTopbar();
+  });
+  $('#popMenu').querySelectorAll('[data-think]').forEach(b => b.onclick = async () => {
+    closeMenu();
+    await saveSettings({ thinking: b.dataset.think });
+    deepThink = b.dataset.think === 'ultra';
+    renderModeUI();
+    toast('思考强度：' + ({ low: '低', standard: '标准', high: '高', ultra: '超高' })[b.dataset.think]);
+  });
+}
+async function renderHistory() {
+  try { const d = await api('/api/conversations'); convs = d.conversations || []; } catch { convs = []; }
+  const q = ($('#sbSearchInput').value || '').trim();
+  const list = q ? convs.filter(c => c.title.includes(q)) : convs;
+  $('#history').innerHTML = list.length
+    ? list.map(c => `<button class="hist-item ${c.id === convId ? 'active' : ''}" data-id="${c.id}" title="${esc(c.title)}">${esc(c.title)}</button>`).join('')
+    : '<div class="sb-empty">暂无聊天记录</div>';
+  $('#history').querySelectorAll('.hist-item').forEach(b => b.onclick = () => { openConv(b.dataset.id); toggleSidebar(false); });
+}
+function filterHistory() { renderHistory(); }
+function newChat() {
+  convId = null; convTitle = ''; lastUserMsg = '';
+  $('#convTitle').textContent = '';
+  renderEmpty();
+}
+function renderEmpty() {
+  const sug = settings.homeSuggestions !== false;
+  $('#chat').innerHTML = sug ? `<div class="empty-suggest">
+    <button class="sug-row" onclick="suggestLearn()">${I.cap}<span>学点知识</span></button>
+    <button class="sug-row" onclick="suggestImage()">${I.image}<span>创建图像</span></button>
+    <button class="sug-row" onclick="suggestWrite()">${I.pen}<span>撰写或编辑</span></button>
+  </div>` : '';
+}
+function suggestLearn() { $('#input').value = '给我讲一个有趣又实用的知识点，要有例子'; updateSendBtn(); send(); }
+function suggestImage() { setMode('image'); $('#input').focus(); }
+function suggestWrite() { $('#input').value = '帮我撰写或编辑：'; autoGrow(); updateSendBtn(); $('#input').focus(); }
+async function openConv(id) {
+  convId = id;
+  const c = convs.find(x => x.id === id);
+  convTitle = c?.title || ''; $('#convTitle').textContent = convTitle;
+  try {
+    const d = await api('/api/conversations/' + id);
+    $('#chat').innerHTML = d.messages.map(m => messageHtml(m, false)).join('');
+    lastUserMsg = [...d.messages].reverse().find(m => m.role === 'user')?.content || '';
+    bindMsgButtons();
+    scrollBottom();
+  } catch (e) { toast(e.message); }
+  renderHistory();
+}
+function scrollBottom() { const s = $('#chatScroll'); s.scrollTop = s.scrollHeight; }
+
+// ---------- 消息渲染 ----------
+function messageHtml(m, isNew) {
+  if (m.role === 'user') return `<div class="msg-row msg-user"><div class="bubble">${esc(m.content)}</div></div>`;
+  const think = m.thinking ? `<div class="think-card" data-think-card>
+      <button class="think-head" onclick="this.parentElement.classList.toggle('closed')"><span style="display:flex">${I.bulb}</span>思考过程<span class="chev">${I.chevD}</span></button>
+      <div class="think-body">${esc(m.thinking)}</div></div>` : '';
+  return `<div class="msg-row"><div class="msg-ai" data-ai-body>${think}<div data-md>${md(m.content)}</div></div>
+    <div class="msg-actions">
+      <button data-act="copy" title="复制">${I.copy}</button>
+      <button data-act="like" title="点赞">${I.up}</button>
+      <button data-act="dislike" title="点踩">${I.down}</button>
+      <button data-act="regen" title="重新生成">${I.regen}</button>
+    </div></div>`;
+}
+function bindMsgButtons() {
+  document.querySelectorAll('#chat [data-copy-code]').forEach(b => b.onclick = async () => {
+    const pre = b.closest('pre'); const code = pre?.querySelector('code')?.textContent || '';
+    await copyText(code); b.textContent = '已复制'; setTimeout(() => b.textContent = '复制代码', 1500);
+  });
+  document.querySelectorAll('#chat .msg-actions').forEach(row => {
+    const aiBody = row.parentElement.querySelector('[data-ai-body]');
+    const text = aiBody?.innerText || '';
+    row.querySelector('[data-act="copy"]').onclick = async e => { await copyText(text); e.currentTarget.innerHTML = I.check; setTimeout(() => e.currentTarget.innerHTML = I.copy, 1500); };
+    row.querySelector('[data-act="like"]').onclick = e => { const b = e.currentTarget; b.classList.toggle('on'); row.querySelector('[data-act="dislike"]').classList.remove('on'); };
+    row.querySelector('[data-act="dislike"]').onclick = e => { const b = e.currentTarget; b.classList.toggle('on'); row.querySelector('[data-act="like"]').classList.remove('on'); };
+    row.querySelector('[data-act="regen"]').onclick = () => regenerate();
+  });
+}
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); toast('已复制'); }
+  catch { const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); toast('已复制'); }
+}
+async function regenerate() {
+  if (!lastUserMsg) return toast('没有可重新生成的内容');
+  const rows = document.querySelectorAll('#chat .msg-row');
+  const lastAi = [...rows].reverse().find(r => r.querySelector('.msg-ai'));
+  if (lastAi) lastAi.remove();
+  await sendMessage(lastUserMsg, true);
+}
+function shareChat() {
+  copyText(location.href);
+}
+
+// ---------- 模式 / 输入框 ----------
+function setMode(m) {
+  mode = m;
+  const inp = $('#input');
+  inp.placeholder = m === 'image' ? '描述你想生成的图片…' : m === 'video' ? '描述你想生成的视频，或点 + 上传图片做成视频…' : '给 ChatGPT 发送消息';
+  $('#videoDur').style.display = m === 'video' ? '' : 'none';
+  if (m === 'video') renderVideoDur();
+  renderModeUI();
+}
+function setDeepThink(on) {
+  deepThink = on;
+  saveSettings({ thinking: on ? 'ultra' : 'standard' });
+  renderModeUI();
+  toast(on ? '已开启深入思考（超高）' : '已关闭深入思考');
+}
+function renderVideoDur() {
+  const durs = [5, 10, 15, 20, 30];
+  $('#videoDur').innerHTML = `<span>时长</span>` + durs.map(d =>
+    `<button class="dur-pill ${videoDur === d ? 'on' : ''}" data-dur="${d}">${d} 秒</button>`).join('') +
+    `<span>单个视频最长 30 秒（豆包高级）</span>` +
+    (me?.plan !== 'doubao' ? `<a href="javascript:void(0)" onclick="openSettings('doubao')">升级</a>` : '');
+  $('#videoDur').querySelectorAll('[data-dur]').forEach(b => b.onclick = () => {
+    const d = +b.dataset.dur;
+    if (d !== 5 && me?.plan !== 'doubao') { toast('超过 5 秒需要豆包高级'); openSettings('doubao'); return; }
+    videoDur = d; renderVideoDur();
+  });
+}
+function renderModeUI() {
+  $('#chipImage').classList.toggle('on', mode === 'image');
+  $('#chipVideo').classList.toggle('on', mode === 'video');
+  $('#chipResearch').classList.toggle('on', deepThink);
+  const chips = [];
+  if (mode === 'image') chips.push(['图片', () => setMode('chat')]);
+  if (mode === 'video') chips.push(['视频', () => setMode('chat')]);
+  if (deepThink) chips.push(['深入思考', () => setDeepThink(false)]);
+  $('#modeChips').innerHTML = chips.map(([label], i) => `<span class="mode-chip">${label}<button data-chip-x="${i}">✕</button></span>`).join('');
+  $('#modeChips').querySelectorAll('[data-chip-x]').forEach(b => b.onclick = () => chips[+b.dataset.chipX][1]());
+}
+function openPlusMenu() {
+  const html = `
+    <button data-pm="photo">${'<span class="pm-ico">' + I.camera + '</span>'}<span>拍照</span></button>
+    <button data-pm="image">${'<span class="pm-ico">' + I.image + '</span>'}<span>照片</span></button>
+    <button data-pm="file">${'<span class="pm-ico">' + I.file + '</span>'}<span>文件</span></button>
+    <button data-pm="plugin">${'<span class="pm-ico">' + I.puzzle + '</span>'}<span>插件</span></button>
+    <button data-pm="think">${'<span class="pm-ico">' + I.bulb + '</span>'}<span>深入思考<span class="pm-sub"> ${deepThink ? '· 已开启' : ''}</span></span></button>`;
+  openMenu(html, $('#btnPlus'), 'plus-menu');
+  $('#popMenu').querySelectorAll('[data-pm]').forEach(b => b.onclick = () => {
+    closeMenu();
+    const k = b.dataset.pm;
+    if (k === 'think') { setDeepThink(!deepThink); return; }
+    if (k === 'plugin') return toast('公开版插件管理暂未开放');
+    toast('公开版暂不支持上传（后端无上传接口）');
+  });
+}
+
+// ---------- 发送 ----------
+async function send() {
+  const v = $('#input').value.trim();
+  if (!v || !me) return;
+  $('#input').value = ''; autoGrow(); updateSendBtn();
+  $('#sendError').style.display = 'none';
+  await sendMessage(v, false);
+}
+async function sendMessage(text, isRegen) {
+  lastUserMsg = text;
+  const chat = $('#chat');
+  if (!isRegen) {
+    if (!convId && chat.querySelector('.empty-suggest')) chat.innerHTML = '';
+    chat.insertAdjacentHTML('beforeend', `<div class="msg-row msg-user"><div class="bubble">${esc(text)}</div></div>`);
+  }
+  const waitId = 'wait-' + Date.now();
+  const waitText = mode === 'image' ? '正在生成图片…' : mode === 'video' ? '正在生成视频…' : (deepThink ? '正在深入思考…' : '思考中…');
+  chat.insertAdjacentHTML('beforeend', `<div class="msg-row" id="${waitId}"><div class="wait-line"><span class="dots"><i></i><i></i><i></i></span>${waitText}</div></div>`);
+  scrollBottom();
+  $('#sendBtn').disabled = true;
+  try {
+    if (mode === 'image') {
+      const d = await api('/api/image', { method: 'POST', body: JSON.stringify({ prompt: text }) });
+      replaceWait(waitId, d.text || d.note || '图片已生成');
+    } else if (mode === 'video') {
+      const d = await api('/api/video', { method: 'POST', body: JSON.stringify({ prompt: text, seconds: videoDur }) });
+      replaceWait(waitId, d.text || d.note || '视频已生成');
+    } else {
+      const d = await api('/api/chat', { method: 'POST', body: JSON.stringify({ message: text, model: curModel, conversationId: convId }) });
+      convId = d.conversationId;
+      if (!convTitle) { convTitle = text.slice(0, 20); $('#convTitle').textContent = convTitle; }
+      const row = document.getElementById(waitId);
+      await typewriter(row, { role: 'assistant', content: d.text, thinking: d.thinking });
+      renderHistory();
+    }
+  } catch (e) {
+    const w = document.getElementById(waitId);
+    if (w) w.innerHTML = `<div class="msg-ai"><p>发送失败：${esc(e.message)}</p></div>`;
+    $('#sendError').textContent = '发送失败，请重试'; $('#sendError').style.display = '';
+  }
   $('#sendBtn').disabled = false;
+  scrollBottom();
 }
-function show(which) {
-  const p = $('#panel'); p.style.display = ''; $('#chat').style.display = 'none'; $('#composer').style.display = 'none';
-  if (which === 'settings') p.innerHTML = `<div class="panel"><h2>设置</h2>
-    <div class="card"><h3>账户</h3><div class="row"><span>电子邮件</span><span>${me?.email || '未绑定'}</span></div><div class="row"><span>订阅</span><span>${me?.plan || ''}</span></div><div class="row" onclick="show('plus')"><span style="color:#7c3aed">升级至 Plus</span><span>›</span></div></div>
-    <div class="card"><h3>常规</h3><p class="muted">外观 / 强调色 / 昵称 / 语言 / 网络搜索等按账号保存（接口 /api/me/settings 已接通）。</p></div>
-    <div class="card"><h3>语音</h3><p class="muted">语音转文字走 Whisper 类接口、朗读走 TTS 接口，需站长配置后才可用。</p></div>
-    <div class="card"><h3>安全 / 存储 / 隐私中心 / 广告设置</h3><p class="muted">会话数、用量、广告个性化开关等均按账号真实数据，见 /api/me。</p></div></div>`;
-  if (which === 'plus') p.innerHTML = `<div class="panel"><h2>订阅 Plus</h2><div class="card"><p>Plus ¥20/月：最强推理模型、每月 1000 次、更高质量图片。</p><button onclick="pay('plus')">创建付款单（¥20）</button><p class="muted">付款后由站长在管理后台确认开通。</p></div></div>`;
-  if (which === 'doubao') p.innerHTML = `<div class="panel"><h2>豆包订阅</h2><div class="card"><p>高级：每月 60000 额度；工作任务 2.1 Pro、图片 Seedream 5.0 Pro、视频 Seedance 2.5、单个视频最长 30 秒（视频模型需另配付费接口，见 CHECKLIST）。</p><button onclick="pay('doubao_month')">连续包月 ¥500</button> <button onclick="pay('doubao_year')">连续包年 ¥5088</button></div></div>`;
-  if (which === 'admin') p.innerHTML = `<div class="panel"><h2>管理后台</h2><div class="card"><input id="apw" type="password" placeholder="管理员密码（ADMIN_PASSWORD）" style="width:100%;padding:10px"><button onclick="adminLogin()">进入</button><div id="adminList"></div></div></div>`;
+function replaceWait(waitId, text) {
+  const w = document.getElementById(waitId);
+  if (!w) return;
+  if (text == null) { w.outerHTML = ''; return; }
+  w.outerHTML = messageHtml({ role: 'assistant', content: text }, false);
+  bindMsgButtons();
 }
-async function pay(plan) { try { const d = await api('/api/payments', { method: 'POST', body: JSON.stringify({ plan }) }); alert(d.note); } catch (e) { alert(e.message); } }
+async function typewriter(row, m) {
+  const think = m.thinking ? `<div class="think-card" data-think-card>
+      <button class="think-head" onclick="this.parentElement.classList.toggle('closed')"><span style="display:flex">${I.bulb}</span>思考过程<span class="chev">${I.chevD}</span></button>
+      <div class="think-body">${esc(m.thinking)}</div></div>` : '';
+  row.innerHTML = `<div class="msg-ai" data-ai-body>${think}<div data-md></div></div>
+    <div class="msg-actions">
+      <button data-act="copy" title="复制">${I.copy}</button>
+      <button data-act="like" title="点赞">${I.up}</button>
+      <button data-act="dislike" title="点踩">${I.down}</button>
+      <button data-act="regen" title="重新生成">${I.regen}</button>
+    </div>`;
+  const body = row.querySelector('[data-md]');
+  const full = m.content || '';
+  const step = Math.max(6, Math.ceil(full.length / 90));
+  for (let i = 0; i < full.length; i += step) {
+    body.innerHTML = esc(full.slice(0, i + step)) + '<span class="cursor"></span>';
+    scrollBottom();
+    await new Promise(r => setTimeout(r, 18));
+  }
+  body.innerHTML = md(full);
+  bindMsgButtons();
+  scrollBottom();
+}
+
+// ---------- 设置页 ----------
+const SET_ITEMS = [
+  ['general', '常规', 'sliders'], ['usage', '用量', 'chart'], ['notifications', '通知', 'bell'],
+  ['voice', '语音', 'mic'], ['safety', '安全与身心健康', 'shield'], ['security', '安全', 'lock'],
+  ['codex', 'Codex', 'code'], ['remote', '远程控制', 'globe'], ['storage', '存储', 'db'],
+  ['privacy', '隐私中心', 'eye'], ['history', '历史记录和数据', 'clock'], ['ads', '广告设置', 'msg'],
+  ['connectors', '连接器', 'puzzle'], ['wallet', '钱包', 'wallet'], ['credentials', '安全凭证存储', 'key'],
+  ['permissions', '权限', 'check'], ['channels', '消息渠道', 'msg'], ['devices', '设备', 'phone'],
+  ['applock', '应用锁', 'lock'], ['referral', '兑现推荐码', 'gift'], ['help', '帮助与支持', 'help'],
+  ['legal', '法律信息', 'info'], ['login-settings', '登录设置', 'key'], ['admin', '管理后台', 'shield'],
+];
+function openSettings(page) {
+  settingsStack = [];
+  $('#settingsOverlay').style.display = '';
+  renderSettings(page || 'main');
+}
+function settingsBack() {
+  if (settingsStack.length) { settingsStack.pop(); renderSettings(settingsStack.pop() || 'main'); }
+  else { $('#settingsOverlay').style.display = 'none'; settingsStack = []; }
+}
+function setTop(title, onBack) {
+  return `<div class="set-top"><button class="icon-btn" onclick="settingsBack()">${I.back}</button><h2>${esc(title)}</h2><span class="ph"></span></div>`;
+}
+function renderSettings(page) {
+  const el = $('#settingsInner');
+  if (page !== 'main') settingsStack.push(page);
+  if (page === 'main') return renderSettingsMain(el);
+  const pages = {
+    account: renderAccount, customize: renderCustomize, general: renderGeneral, usage: renderUsage,
+    voice: renderVoice, notifications: renderNotifications, security: renderSecurity, storage: renderStorage,
+    privacy: renderPrivacy, ads: renderAds, history: renderHistoryPage, 'login-settings': renderLoginSettings,
+    plus: renderPlus, doubao: renderDoubao, admin: renderAdmin,
+    safety: () => genericPage(el, '安全与身心健康', '公开版暂未提供此功能。'),
+    codex: () => genericPage(el, 'Codex', '公开版暂未提供此功能。'),
+    remote: () => genericPage(el, '远程控制', '公开版暂不支持 Remote 连接。'),
+    connectors: () => genericPage(el, '连接器', '公开版暂未提供连接器。'),
+    wallet: () => genericPage(el, '钱包', '公开版暂未提供钱包功能。'),
+    credentials: () => genericPage(el, '安全凭证存储', '公开版暂未提供此功能。'),
+    permissions: () => genericPage(el, '权限', '公开版暂未提供此功能。'),
+    channels: () => genericPage(el, '消息渠道', '公开版暂未提供此功能。'),
+    devices: () => genericPage(el, '设备', '公开版暂不支持设备管理。'),
+    applock: () => genericPage(el, '应用锁', '公开版暂未提供应用锁。'),
+    referral: () => genericPage(el, '兑现推荐码', '公开版暂未提供推荐码功能。'),
+    help: () => genericPage(el, '帮助与支持', '遇到问题请联系站长。公开版说明见仓库 README。'),
+    legal: () => genericPage(el, '法律信息', '柯南AI 公开版。服务由站长部署与运营。'),
+  };
+  (pages[page] || (() => genericPage(el, page, '公开版暂未提供此功能。')))();
+}
+function genericPage(el, title, text) {
+  el.innerHTML = setTop(title) + `<div class="set-card"><div class="kv"><div class="v">${esc(text)}</div></div></div>`;
+}
+function toggleHtml(key, on, cls = 'toggle') {
+  return `<button class="${cls} ${on ? 'on' : ''}" data-toggle="${key}" aria-label="开关"></button>`;
+}
+function bindToggles(root, onChange) {
+  root.querySelectorAll('[data-toggle]').forEach(b => b.onclick = async () => {
+    const key = b.dataset.toggle;
+    const on = !b.classList.contains('on');
+    b.classList.toggle('on', on);
+    await onChange(key, on);
+  });
+}
+function renderSettingsMain(el) {
+  const planLabel = me?.plan === 'plus' ? 'Plus' : me?.plan === 'doubao' ? '豆包高级' : '免费版';
+  el.innerHTML = setTop('设置') + `
+    <div class="set-card">
+      <button class="set-row" onclick="renderSettings('account')">
+        <span class="tb-avatar" style="width:40px;height:40px">${(me?.name || me?.account || '?')[0].toUpperCase()}</span>
+        <span><span style="display:block">${esc(me?.name || me?.account || '')}</span><span style="display:block;font-size:13px;color:var(--dim)">${esc(me?.account || '')}</span></span>
+        <span class="r-val">工作空间 · 个人</span><span class="r-arrow">${I.chevR}</span>
+      </button>
+      <button class="set-row" onclick="renderSettings('plus')">
+        <span style="color:var(--purple)">✦</span><span class="upgrade-link">升级至 ChatGPT Plus</span><span class="r-val">${planLabel}</span><span class="r-arrow">${I.chevR}</span>
+      </button>
+    </div>
+    <div class="set-card">
+      <button class="set-row" onclick="renderSettings('customize')"><span><span style="display:block">自定义 ChatGPT</span><span style="display:block;font-size:13px;color:var(--dim)">个性、记忆、插件等</span></span><span class="r-arrow" style="margin-left:auto">${I.chevR}</span></button>
+    </div>
+    <div class="set-list" id="setList">
+      ${SET_ITEMS.map(([k, label, ico]) => `<button class="set-row" data-item="${k}" onclick="renderSettings('${k}')"><span class="r-ico">${I[ico] || I.sliders}</span><span>${label}</span><span class="r-arrow" style="margin-left:auto">${I.chevR}</span></button>`).join('')}
+    </div>
+    <button class="btn-logout" onclick="logout()">退出登录</button>
+    <div class="set-account-line">${esc(me?.account || '')}</div>
+    <div class="set-search">${I.search}<input id="setSearchInput" placeholder="搜索设置" oninput="filterSettings(this.value)"></div>`;
+}
+function filterSettings(q) {
+  document.querySelectorAll('#setList [data-item]').forEach(b => {
+    b.style.display = b.textContent.includes(q) ? '' : 'none';
+  });
+}
+function renderAccount(el) {
+  el.innerHTML = setTop('账户') + `
+    <div class="acct-hero"><span class="av-wrap">
+      ${me?.avatar ? `<img src="${esc(me.avatar)}">` : `<img src="/conan.jpg" alt="头像">`}
+      <button class="av-edit" onclick="avatarUpload()" title="更换头像">${I.pen}</button></span></div>
+    <div class="set-card">
+      <div class="set-row"><span>电子邮件</span><span class="r-val">${esc(me?.email || '未绑定')}</span></div>
+      <div class="set-row"><span>年龄</span><span class="r-val">${esc(me?.age_group || '未设置')}</span></div>
+      <div class="set-row"><span>订阅</span><span class="r-val">${me?.plan === 'plus' ? 'Plus' : me?.plan === 'doubao' ? '豆包高级' : '免费版'}${me?.plan_until ? ' · 至 ' + new Date(me.plan_until).toLocaleDateString() : ''}</span></div>
+      <button class="set-row" onclick="renderSettings('plus')"><span style="color:var(--purple)">✦ 升级至 ChatGPT Plus</span><span class="r-arrow" style="margin-left:auto">${I.chevR}</span></button>
+    </div>
+    <div class="set-label">昵称</div>
+    <div class="set-card"><div class="kv"><input class="f-input" id="nickInput" style="margin:0" value="${esc(settings.nickname || '')}" placeholder="昵称"><button class="btn-wide" onclick="saveNickname()">保存昵称</button></div></div>
+    <div class="set-label">登录记录</div>
+    <div class="set-card">${logins.length ? logins.map(l => `<div class="set-row"><span>${esc(l.method)}</span><span class="r-val">${esc(new Date(l.created_at).toLocaleString())}</span></div>`).join('') : '<div class="kv"><div class="v">暂无记录</div></div>'}</div>
+    <div class="set-card"><button class="set-row" onclick="toast('公开版暂不支持修改密码')"><span>修改密码</span><span class="r-arrow" style="margin-left:auto">${I.chevR}</span></button></div>`;
+}
+async function saveNickname() { await saveSettings({ nickname: $('#nickInput').value.trim() }); toast('昵称已保存'); renderSidebar(); }
+async function avatarUpload() {
+  const r = await api('/api/me/avatar', { method: 'POST', body: JSON.stringify({}) }).catch(e => ({ note: e.message }));
+  toast(r.note || '头像上传接口尚未实现');
+}
+function renderCustomize(el) {
+  el.innerHTML = setTop('自定义 ChatGPT') + `
+    <div class="set-label">个性</div>
+    <div class="set-card"><div class="kv"><div class="k">昵称</div><input class="f-input" id="nickInput2" style="margin:8px 0 0" value="${esc(settings.nickname || '')}" placeholder="希望 AI 怎么称呼你"><button class="btn-wide" onclick="saveSettings({nickname:document.querySelector('#nickInput2').value.trim()});toast('已保存')">保存</button></div></div>
+    <div class="set-label">记忆</div>
+    <div class="set-card"><div class="kv"><div class="v">记忆功能需站长配置记忆接口，公开版暂未开启。</div></div></div>
+    <div class="set-label">插件</div>
+    <div class="set-card">${['web-search 网络搜索', 'file-reader 文件阅读', 'image-edit 图片编辑', 'calendar 日历'].map(p => `<div class="set-row"><span>${p}</span><span class="r-val">已启用</span></div>`).join('')}</div>
+    <div class="set-label">连接</div>
+    <div class="set-card">
+      <div class="set-row"><span>电子邮件</span><span class="r-val">未连接</span></div>
+      <div class="set-row"><span>日历</span><span class="r-val">未连接</span></div>
+      <div class="set-row"><span>联系人</span><span class="r-val">未连接</span></div>
+      <div class="set-row"><span>钱包</span><span class="r-val">未连接</span></div>
+      <div class="set-row"><span>位置</span><span class="r-val">未开启</span></div>
+    </div>`;
+}
+function renderGeneral(el) {
+  const th = settings.theme || 'system';
+  el.innerHTML = setTop('常规') + `
+    <div class="set-label">外观</div>
+    <div class="set-card"><div class="kv"><div style="display:flex;gap:8px">${['system', 'light', 'dark'].map(t => `<button class="opt-pill ${th === t ? 'on' : ''}" data-theme-opt="${t}">${{ system: '系统', light: '浅色', dark: '深色' }[t]}</button>`).join('')}</div></div></div>
+    <div class="set-label">强调色</div>
+    <div class="set-card"><div class="kv"><div style="display:flex;gap:10px">${Object.entries(ACCENTS).map(([k, v]) => `<button class="color-dot ${settings.accent === k ? 'on' : ''}" data-accent="${k}" style="background:${v}" title="${ACCENT_NAMES[k]}"></button>`).join('')}</div></div></div>
+    <div class="set-label">昵称</div>
+    <div class="set-card"><div class="kv"><input class="f-input" id="nickInput3" style="margin:0" value="${esc(settings.nickname || '')}" placeholder="昵称"><button class="btn-wide" onclick="saveSettings({nickname:document.querySelector('#nickInput3').value.trim()});toast('已保存')">保存</button></div></div>
+    <div class="set-label">应用语言</div>
+    <div class="set-card"><div class="set-row"><span>简体中文</span><span class="r-val">当前语言</span></div><div class="set-row"><span style="color:var(--dim)">繁體中文 / English / 日本語</span><span class="r-val">公开版仅支持简体中文</span></div></div>
+    <div class="set-label">参考照片</div>
+    <div class="set-card"><div class="kv"><div class="v">公开版暂不支持上传参考照片。</div></div></div>
+    <div class="set-card">
+      <div class="set-row"><span>可视化回答</span>${toggleHtml('visualAnswer', settings.visualAnswer !== false)}</div>
+      <div class="set-row"><span>首页建议</span>${toggleHtml('homeSuggestions', settings.homeSuggestions !== false)}</div>
+      <div class="set-row"><span>网络搜索</span>${toggleHtml('webSearch', settings.webSearch !== false)}</div>
+      <div class="set-row"><span>资料库搜索</span>${toggleHtml('librarySearch', settings.librarySearch !== false)}</div>
+    </div>`;
+  el.querySelectorAll('[data-theme-opt]').forEach(b => b.onclick = () => saveSettings({ theme: b.dataset.themeOpt }).then(() => renderGeneral(el)));
+  el.querySelectorAll('[data-accent]').forEach(b => b.onclick = () => saveSettings({ accent: b.dataset.accent }).then(() => renderGeneral(el)));
+  bindToggles(el, (k, on) => saveSettings({ [k]: on }));
+}
+function renderUsage(el) {
+  const used = usage?.used || 0, limit = usage?.limit || 100;
+  const pct = Math.min(100, Math.round(used / limit * 100));
+  const planLabel = me?.plan === 'plus' ? 'Plus' : me?.plan === 'doubao' ? '豆包高级' : '免费版';
+  el.innerHTML = setTop('用量') + `
+    <div class="set-card"><div class="kv">
+      <div class="k">${planLabel} · 本月 ${used} / ${limit}</div>
+      <div class="usage-bar"><i style="width:${pct}%"></i></div>
+      <div class="v">用量每月重置（本月 ${esc(usage?.month || '')}）。免费版每月 100 次，Plus 每月 1000 次，豆包高级 60000 额度。</div>
+      <button class="btn-wide blue" onclick="renderSettings('plus')">升级至 Plus</button>
+    </div></div>
+    <div class="set-card"><div class="set-row"><span>历史对话</span><span class="r-val">${usage ? '' : ''}${convs.length} 个</span></div></div>`;
+}
+function renderVoice(el) {
+  el.innerHTML = setTop('语音') + `
+    <div class="set-label">语音模型</div>
+    <div class="set-card"><div class="set-row"><span>Live</span><span class="r-val">当前</span></div></div>
+    <div class="set-label">声音</div>
+    <div class="set-card"><div class="set-row"><span>Rindō</span><span class="r-val">当前</span></div><div class="kv"><div class="v">语音朗读与转写需站长配置语音接口，公开版暂未开启。</div></div></div>
+    <div class="set-card">
+      <div class="set-row"><span>后台对话</span>${toggleHtml('backgroundChat', settings.backgroundChat !== false, 'toggleB')}</div>
+      <div class="set-row"><span>设为默认助手</span>${toggleHtml('defaultAssistant', !!settings.defaultAssistant, 'toggleB')}</div>
+    </div>`;
+  bindToggles(el, (k, on) => saveSettings({ [k]: on }));
+}
+function renderNotifications(el) {
+  el.innerHTML = setTop('通知') + `
+    <div class="set-card">
+      <div class="set-row"><span>新消息通知</span>${toggleHtml('notifyChat', settings.notifyChat !== false)}</div>
+      <div class="set-row"><span>用量提醒</span>${toggleHtml('notifyUsage', settings.notifyUsage !== false)}</div>
+    </div>
+    <div class="set-card"><div class="kv"><div class="v">通知开关保存在账号设置中；公开版暂不推送系统通知。</div></div></div>`;
+  bindToggles(el, (k, on) => saveSettings({ [k]: on }));
+}
+function renderSecurity(el) {
+  el.innerHTML = setTop('安全') + `
+    <div class="set-label">当前会话</div>
+    <div class="set-card"><div class="set-row"><span>登录记录</span><span class="r-val">${logins.length} 条</span></div>
+    <div class="set-row"><span>登录保持</span><span class="r-val">30 天</span></div></div>
+    <div class="set-label">其他</div>
+    <div class="set-card">
+      <div class="set-row"><span>通行密钥</span><span class="r-val">公开版暂不支持</span></div>
+      <div class="set-row"><span>双重验证</span><span class="r-val">公开版暂不支持</span></div>
+      <div class="set-row"><span>账号 PIN</span><span class="r-val">公开版暂不支持</span></div>
+    </div>
+    <button class="btn-wide" onclick="logout()">退出所有设备</button>`;
+}
+function renderStorage(el) {
+  el.innerHTML = setTop('存储') + `
+    <div class="set-card"><div class="kv">
+      <div class="k">免费版 512 MB · Plus 20 GB</div>
+      <div class="v">公开版按账号保存对话与设置；当前账号共有 ${convs.length} 个对话。长期运行建议站长配置 Turso 数据库，否则服务器重启可能丢失数据。</div>
+    </div></div>
+    <div class="set-card"><div class="set-row"><span>对话</span><span class="r-val">${convs.length} 个</span></div></div>`;
+}
+function renderPrivacy(el) {
+  el.innerHTML = setTop('隐私中心') + `
+    <div class="set-card"><div class="kv"><div class="k">清晰解答隐私问题，轻松掌控一切</div><div class="v">公开版数据保存在站长自己的服务器上，不会上传到第三方。聊天记录按账号单独保存。</div></div></div>
+    <div class="set-label">了解并行动</div>
+    <div class="set-card">
+      <div class="set-row"><span>隐私过滤器</span><span class="r-val">约 8 分钟</span></div>
+      <div class="set-row"><span>锁定模式</span><span class="r-val">约 5 分钟</span></div>
+      <div class="set-row"><span>高级账户安全</span><span class="r-val">约 5 分钟</span></div>
+    </div>
+    <div class="set-label">资源</div>
+    <div class="set-card">
+      <div class="set-row"><span>隐私政策</span></div>
+      <div class="set-row"><span>提交隐私请求</span></div>
+      <div class="set-row"><span>帮助中心</span></div>
+    </div>`;
+}
+function renderAds(el) {
+  el.innerHTML = setTop('广告设置') + `
+    <div class="set-card"><div class="set-row"><span>广告个性化</span>${toggleHtml('adPersonalization', settings.adPersonalization !== false)}</div></div>
+    <div class="set-card"><div class="kv"><div class="v">公开版不展示广告；广告历史与主题为空。</div></div></div>
+    <button class="btn-wide" style="color:#dc2626" onclick="localStorage.removeItem('kenan_ad_data');toast('广告数据已删除')">删除广告数据</button>`;
+  bindToggles(el, (k, on) => saveSettings({ [k]: on }));
+}
+function renderHistoryPage(el) {
+  el.innerHTML = setTop('历史记录和数据') + `
+    <div class="set-card"><div class="set-row"><span>历史对话</span><span class="r-val">${convs.length} 个</span></div></div>
+    <div class="set-card"><div class="kv"><div class="v">公开版暂不支持重命名、删除或导出对话。</div></div></div>`;
+}
+async function renderLoginSettings(el) {
+  let h = null;
+  try { h = await (await fetch('/api/health')).json(); } catch { }
+  const pill = ok => ok ? '<span class="badge">已配置</span>' : '<span class="badge lock">未配置</span>';
+  el.innerHTML = setTop('登录设置') + `
+    <div class="set-label">服务配置状态（以服务器实际配置为准）</div>
+    <div class="set-card">
+      <div class="set-row"><span>聊天模型</span><span class="r-val">${h ? (h.llm_configured ? '已配置' : '未配置') : '未知'}</span></div>
+      <div class="set-row"><span>图片生成</span><span class="r-val">${h ? (h.image_configured ? '已配置' : '未配置') : '未知'}</span></div>
+      <div class="set-row"><span>视频生成</span><span class="r-val">${h ? (h.video_configured ? '已配置' : '未配置') : '未知'}</span></div>
+      <div class="set-row"><span>微信登录</span><span class="r-val">${h ? (h.oauth_configured?.wechat ? '已配置' : '未配置') : '未知'}</span></div>
+      <div class="set-row"><span>QQ 登录</span><span class="r-val">${h ? (h.oauth_configured?.qq ? '已配置' : '未配置') : '未知'}</span></div>
+      <div class="set-row"><span>Google 登录</span><span class="r-val">${h ? (h.oauth_configured?.google ? '已配置' : '未配置') : '未知'}</span></div>
+      <div class="set-row"><span>手机短信验证码</span><span class="r-val">${h ? (h.sms_configured ? '已配置' : '未配置') : '未知'}</span></div>
+    </div>
+    <div class="set-card"><div class="kv"><div class="v">以上配置需站长在服务器环境变量中填写对应的 API 密钥 / 应用凭证（见 .env.example），普通用户无法在此修改。</div></div></div>`;
+}
+
+// ---------- Plus / 豆包 ----------
+function renderPlus(el) {
+  el.innerHTML = setTop('获取 Plus') + `
+    <div class="plus-hero"><h2>ChatGPT Plus</h2><p class="note">最强推理模型，每月 1000 次</p></div>
+    <div class="set-card"><table class="plan-table">
+      <tr><th></th><th>免费版</th><th>Plus ¥20/月</th></tr>
+      <tr><td>每月次数</td><td>100 次</td><td>1000 次</td></tr>
+      <tr><td>推理模型</td><td>免费模型</td><td>Fable / Opus / Sonnet 5.5</td></tr>
+      <tr><td>思考强度</td><td>标准</td><td>超高</td></tr>
+      <tr><td>图片质量</td><td>标准</td><td>更高质量</td></tr>
+    </table></div>
+    <button class="btn-wide blue" onclick="createOrder('plus','Plus ¥20/月')">升级至 Plus · ¥20/月</button>
+    <button class="btn-wide" onclick="renderSettings('doubao')">看看豆包高级</button>
+    <div class="set-card"><div class="kv"><div class="v">付款后由站长在管理后台确认开通。当前账号：${esc(me?.plan === 'plus' ? '已开通 Plus' : '免费版')}</div></div></div>`;
+}
+function renderDoubao(el) {
+  el.innerHTML = setTop('豆包订阅') + `
+    <div class="plus-hero"><h2>豆包高级</h2><p class="note">每月 60000 额度 · 工作任务 2.1 Pro · 图片 Seedream 5.0 Pro · 视频 Seedance 2.5（单个视频最长 30 秒）</p></div>
+    <div class="set-card"><table class="plan-table">
+      <tr><th></th><th>连续包月</th><th>连续包年</th></tr>
+      <tr><td>价格</td><td>¥500 / 月</td><td>¥5088 / 年</td></tr>
+      <tr><td>每月额度</td><td>60000</td><td>60000</td></tr>
+      <tr><td>高峰优先</td><td>是</td><td>是</td></tr>
+    </table></div>
+    <button class="btn-wide blue" onclick="createOrder('doubao_month','豆包高级 · 连续包月 ¥500')">连续包月 ¥500</button>
+    <button class="btn-wide" onclick="createOrder('doubao_year','豆包高级 · 连续包年 ¥5088')">连续包年 ¥5088</button>
+    <p class="note" style="text-align:center">视频模型需站长另配付费视频接口；未配置时视频生成功能会明确提示。</p>`;
+}
+async function createOrder(plan, label) {
+  try {
+    const d = await api('/api/payments', { method: 'POST', body: JSON.stringify({ plan }) });
+    openModal(`<h3>${esc(label)}</h3><p class="m-sub">${esc(d.note || '付款单已创建，状态待确认。')}</p>
+      <div class="qr-box"><img src="/wechat-pay.jpg" alt="微信收款码"><p class="note">请用微信扫码付款（收款方为站长本人）</p></div>
+      <p class="note" style="text-align:center">付款单号：${esc(d.id)}</p>
+      <button class="btn-wide blue" onclick="closeModal();toast('已记录，请等待站长在管理后台确认开通')">我已付款</button>
+      <button class="btn-wide" onclick="closeModal()">稍后再说</button>`);
+  } catch (e) { toast(e.message); }
+}
+
+// ---------- 管理后台 ----------
+function renderAdmin(el) {
+  el.innerHTML = setTop('管理后台') + `
+    <div class="set-card"><div class="kv">
+      <div class="v">管理后台独立于普通账号，需站长设置的管理员密码（ADMIN_PASSWORD）。</div>
+      <input class="f-input" id="apw" type="password" placeholder="管理员密码" style="margin-top:12px">
+      <button class="btn-wide" onclick="adminLogin()">进入</button>
+      <div id="adminList" style="margin-top:12px"></div>
+    </div></div>`;
+}
 async function adminLogin() {
   const d = await fetch('/api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('#apw').value }) }).then(r => r.json());
-  if (d.error) return alert(d.error);
+  if (d.error) return toast(d.error);
   const list = await fetch('/api/admin/payments', { headers: { 'X-Admin-Token': d.adminToken } }).then(r => r.json());
-  $('#adminList').innerHTML = list.payments.map(x => `<div class="row"><span>${x.plan} ¥${x.amount_cny} ${x.status}</span><button onclick="approve('${d.adminToken}','${x.id}')">通过开通</button></div>`).join('') || '暂无付款单';
+  $('#adminList').innerHTML = (list.payments || []).map(x => `<div class="set-row"><span>${esc(x.plan)} ¥${x.amount_cny} · ${esc(x.status)}</span><button class="opt-pill" onclick="approveOrder('${d.adminToken}','${x.id}')">通过开通</button></div>`).join('') || '暂无付款单';
 }
-async function approve(tok, id) { await fetch('/api/admin/approve', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Token': tok }, body: JSON.stringify({ id }) }); alert('已开通'); }
-init();
+async function approveOrder(tok, id) {
+  await fetch('/api/admin/approve', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Token': tok }, body: JSON.stringify({ id }) });
+  toast('已开通'); adminLogin();
+}
