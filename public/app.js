@@ -311,10 +311,12 @@ async function init() {
   }
   deepThink = settings.thinking === 'ultra';
   // 恢复上次选的模型（服务端设置优先，本地缓存兜底；被锁定的模型不恢复）
+  // 新用户默认 Pollinations（线上已配 key、已验证能聊天），不要默认 Groq——
+  // Railway 没配 GROQ_API_KEY 时新用户一打开就发不出消息。
   const savedModel = settings.model || localStorage.getItem('kenan_model') || '';
   const sm = models.find(m => m.id === savedModel);
   if (sm && !modelLocked(sm)) curModel = sm.id;
-  else if (!models.some(m => m.id === curModel)) curModel = models[0]?.id || '';
+  else if (!models.some(m => m.id === curModel)) curModel = models.find(m => m.id === 'pollinations-openai')?.id || models[0]?.id || '';
   // 恢复上次选的图片模型（被锁定的不恢复）
   const savedImg = settings.imageModel || localStorage.getItem('kenan_image_model') || '';
   const sim = imageModels.find(m => m.id === savedImg);
@@ -677,14 +679,15 @@ async function sendMessage(text, isRegen) {
       const d = await api('/api/chat', { method: 'POST', body: JSON.stringify({ message: text, model: curModel, temp: true, history: hist }) });
       tempHistory.push({ role: 'assistant', content: d.text });
       const row = document.getElementById(waitId);
-      await typewriter(row, { role: 'assistant', content: d.text, thinking: d.thinking });
+      // 服务端兜底代答时，回复开头注明实际用的模型（只显示，不写入历史）
+      await typewriter(row, { role: 'assistant', content: (d.fallbackNote ? '（' + d.fallbackNote + '）\n\n' : '') + d.text, thinking: d.thinking });
       // 不设 convId、不刷历史：临时聊天不在左侧出现
     } else {
       const d = await api('/api/chat', { method: 'POST', body: JSON.stringify({ message: text, model: curModel, conversationId: convId }) });
       convId = d.conversationId;
       if (!convTitle) { convTitle = text.slice(0, 20); $('#convTitle').textContent = convTitle; }
       const row = document.getElementById(waitId);
-      await typewriter(row, { role: 'assistant', content: d.text, thinking: d.thinking });
+      await typewriter(row, { role: 'assistant', content: (d.fallbackNote ? '（' + d.fallbackNote + '）\n\n' : '') + d.text, thinking: d.thinking });
       renderHistory();
     }
   } catch (e) {
