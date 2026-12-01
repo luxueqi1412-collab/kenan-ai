@@ -57,6 +57,8 @@ const I = {
 let token = localStorage.getItem('kenan_token') || '';
 let me = null, settings = {}, usage = null, logins = [], models = [], convs = [];
 let curModel = '', convId = null, convTitle = '', mode = 'chat'; // chat | image | video
+let tempMode = false, tempHistory = []; // 临时聊天：只存在内存里，不保存、不计用量
+let adminToken = ''; // 管理后台登录后持有
 let deepThink = false, searchOn = false, videoDur = 5, lastUserMsg = '';
 let settingsStack = [];
 const ACCENTS = { blue: '#2563eb', purple: '#7c5cff', green: '#10a37f', orange: '#ea580c', pink: '#db2777', red: '#dc2626', black: '#0d0d0d' };
@@ -265,7 +267,7 @@ async function init() {
   $('#modelBtn').onclick = e => { e.stopPropagation(); openModelMenu(); };
   $('#btnPlus').onclick = e => { e.stopPropagation(); openPlusMenu(); };
   $('#btnShare').onclick = shareChat;
-  $('#btnTemp').onclick = () => toast('公开版暂不支持临时聊天');
+  $('#btnTemp').onclick = () => toggleTempChat();
   $('#btnMic').onclick = () => toast('语音输入需站长配置语音接口');
   $('#btnVoice').onclick = () => toast('语音模式需站长配置语音接口');
   $('#chipImage').onclick = () => setMode(mode === 'image' ? 'chat' : 'image');
@@ -407,9 +409,36 @@ async function renderHistory() {
 }
 function filterHistory() { renderHistory(); }
 function newChat() {
+  if (tempMode) { tempMode = false; tempHistory = []; renderTempUI(); }
   convId = null; convTitle = ''; lastUserMsg = '';
   $('#convTitle').textContent = '';
   renderEmpty();
+}
+// ---------- 临时聊天 ----------
+function toggleTempChat() {
+  if (!me) return toast('请先登录');
+  if (tempMode) exitTempChat();
+  else enterTempChat();
+}
+function enterTempChat() {
+  tempMode = true; tempHistory = [];
+  convId = null; convTitle = ''; lastUserMsg = '';
+  $('#chat').innerHTML = '';
+  renderEmpty();
+  $('#chat').insertAdjacentHTML('afterbegin', `<div class="temp-note">临时聊天 · 消息不会保存到历史记录，也不计入本月用量；退出后不留任何记录</div>`);
+  renderTempUI();
+  toggleSidebar(false);
+  toast('已进入临时聊天');
+}
+function exitTempChat() {
+  if (!tempMode) return;
+  tempMode = false; tempHistory = [];
+  renderTempUI();
+  newChat();
+}
+function renderTempUI() {
+  $('#btnTemp').classList.toggle('on', tempMode);
+  $('#convTitle').textContent = tempMode ? '临时聊天' : convTitle;
 }
 function renderEmpty() {
   const sug = settings.homeSuggestions !== false;
@@ -423,6 +452,7 @@ function suggestLearn() { $('#input').value = '给我讲一个有趣又实用的
 function suggestImage() { setMode('image'); $('#input').focus(); }
 function suggestWrite() { $('#input').value = '帮我撰写或编辑：'; autoGrow(); updateSendBtn(); $('#input').focus(); }
 async function openConv(id) {
+  if (tempMode) { tempMode = false; tempHistory = []; renderTempUI(); }
   convId = id;
   const c = convs.find(x => x.id === id);
   convTitle = c?.title || ''; $('#convTitle').textContent = convTitle;
@@ -563,6 +593,16 @@ async function sendMessage(text, isRegen) {
     } else if (mode === 'video') {
       const d = await api('/api/video', { method: 'POST', body: JSON.stringify({ prompt: text, seconds: videoDur }) });
       replaceWait(waitId, d.text || d.note || '视频已生成');
+    } else if (tempMode) {
+      // 临时聊天：不建会话、不写库、不计用量；多轮上下文只放内存，随请求发给服务端
+      if (!isRegen) tempHistory.push({ role: 'user', content: text });
+      else tempHistory.pop(); // 重新生成：去掉上一条 AI 回复
+      const hist = tempHistory.slice(0, -1);
+      const d = await api('/api/chat', { method: 'POST', body: JSON.stringify({ message: text, model: curModel, temp: true, history: hist }) });
+      tempHistory.push({ role: 'assistant', content: d.text });
+      const row = document.getElementById(waitId);
+      await typewriter(row, { role: 'assistant', content: d.text, thinking: d.thinking });
+      // 不设 convId、不刷历史：临时聊天不在左侧出现
     } else {
       const d = await api('/api/chat', { method: 'POST', body: JSON.stringify({ message: text, model: curModel, conversationId: convId }) });
       convId = d.conversationId;
@@ -647,7 +687,7 @@ function renderSettings(page) {
     account: renderAccount, customize: renderCustomize, general: renderGeneral, usage: renderUsage,
     voice: renderVoice, notifications: renderNotifications, security: renderSecurity, storage: renderStorage,
     privacy: renderPrivacy, ads: renderAds, history: renderHistoryPage, 'login-settings': renderLoginSettings,
-    plus: renderPlus, doubao: renderDoubao, admin: renderAdmin,
+    plus: renderPlus, doubao: renderDoubao, admin: renderAdmin, 'change-password': renderChangePassword,
     safety: () => genericPage(el, '安全与身心健康', '公开版暂未提供此功能。'),
     codex: () => genericPage(el, 'Codex', '公开版暂未提供此功能。'),
     remote: () => genericPage(el, '远程控制', '公开版暂不支持 Remote 连接。'),
@@ -727,10 +767,59 @@ function renderAccount(el) {
     <div class="set-label">昵称</div>
     <div class="set-card"><div class="kv"><input class="f-input" id="nickInput" style="margin:0" value="${esc(settings.nickname || '')}" placeholder="昵称"><button class="btn-wide" onclick="saveNickname()">保存昵称</button></div></div>
     <div class="set-label">登录记录</div>
-    <div class="set-card">${logins.length ? logins.map(l => `<div class="set-row"><span>${esc(l.method)}</span><span class="r-val">${esc(new Date(l.created_at).toLocaleString())}</span></div>`).join('') : '<div class="kv"><div class="v">暂无记录</div></div>'}</div>
-    <div class="set-card"><button class="set-row" onclick="toast('公开版暂不支持修改密码')"><span>修改密码</span><span class="r-arrow" style="margin-left:auto">${I.chevR}</span></button></div>`;
+    <div class="set-card">${logins.length ? logins.map(l => `<div class="set-row"><span>${esc(l.method)}</span><span class="r-val">${esc(new Date(l.created_at).toLocaleString())}</span></div>`).join('') : '<div class="kv"><div class="v">暂无记录</div></div>'}</div>`;
 }
 async function saveNickname() { await saveSettings({ nickname: $('#nickInput').value.trim() }); toast('昵称已保存'); renderSidebar(); }
+function renderChangePassword(el) {
+  el.innerHTML = setTop('修改密码') + `
+    <div class="set-card"><div class="kv">
+      <div class="f-field"><label class="f-label" for="oldPw">当前密码</label>
+        <input class="f-input" id="oldPw" type="password" autocomplete="current-password">
+        <div class="f-err" id="errOld"></div></div>
+      <div class="f-field"><label class="f-label" for="newPw">新密码</label>
+        <input class="f-input" id="newPw" type="password" autocomplete="new-password">
+        <div class="f-hint">新密码至少 6 个字符。</div>
+        <div class="f-err" id="errNew"></div></div>
+      <div class="f-field"><label class="f-label" for="newPw2">确认新密码</label>
+        <input class="f-input" id="newPw2" type="password" autocomplete="new-password">
+        <div class="f-err" id="errNew2"></div></div>
+      <button class="btn-wide blue" id="btnSavePw" onclick="doChangePassword()">保存</button>
+    </div></div>`;
+  ['oldPw', 'newPw', 'newPw2'].forEach(id => {
+    document.getElementById(id).addEventListener('input', () => clearPwError(id));
+  });
+}
+function clearPwError(id) {
+  const map = { oldPw: 'errOld', newPw: 'errNew', newPw2: 'errNew2' };
+  const errEl = document.getElementById(map[id]);
+  if (errEl) errEl.textContent = '';
+  const inp = document.getElementById(id);
+  if (inp) inp.classList.remove('err');
+}
+function setPwError(id, msg) {
+  const map = { oldPw: 'errOld', newPw: 'errNew', newPw2: 'errNew2' };
+  const errEl = document.getElementById(map[id]);
+  if (errEl) errEl.textContent = msg;
+  const inp = document.getElementById(id);
+  if (inp) inp.classList.add('err');
+}
+async function doChangePassword() {
+  const oldPassword = $('#oldPw').value, newPassword = $('#newPw').value, confirmPw = $('#newPw2').value;
+  let bad = false;
+  if (!oldPassword) { setPwError('oldPw', '请输入当前密码'); bad = true; }
+  if (newPassword.length < 6) { setPwError('newPw', '新密码至少 6 个字符'); bad = true; }
+  if (newPassword && newPassword !== confirmPw) { setPwError('newPw2', '两次输入的新密码不一致'); bad = true; }
+  if (bad) return;
+  const btn = $('#btnSavePw'); btn.disabled = true;
+  try {
+    await api('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ oldPassword, newPassword }) });
+    toast('密码已修改');
+    renderSettings('security');
+  } catch (e) {
+    if (/原密码错误/.test(e.message)) setPwError('oldPw', '原密码错误，请重试');
+    else toast(e.message);
+  } finally { btn.disabled = false; }
+}
 async function avatarUpload() {
   const r = await api('/api/me/avatar', { method: 'POST', body: JSON.stringify({}) }).catch(e => ({ note: e.message }));
   toast(r.note || '头像上传接口尚未实现');
@@ -814,6 +903,8 @@ function renderSecurity(el) {
     <div class="set-label">当前会话</div>
     <div class="set-card"><div class="set-row"><span>登录记录</span><span class="r-val">${logins.length} 条</span></div>
     <div class="set-row"><span>登录保持</span><span class="r-val">30 天</span></div></div>
+    <div class="set-label">密码</div>
+    <div class="set-card"><button class="set-row" onclick="renderSettings('change-password')"><span>修改密码</span><span class="r-arrow" style="margin-left:auto">${I.chevR}</span></button></div>
     <div class="set-label">其他</div>
     <div class="set-card">
       <div class="set-row"><span>通行密钥</span><span class="r-val">公开版暂不支持</span></div>
@@ -925,13 +1016,47 @@ function renderAdmin(el) {
       <div id="adminList" style="margin-top:12px"></div>
     </div></div>`;
 }
+const PLAN_NAMES = { plus: 'Plus', doubao_month: '豆包高级 · 连续包月', doubao_year: '豆包高级 · 连续包年' };
+const PAY_STATUS = { pending: '待确认', approved: '已开通', rejected: '已拒绝' };
 async function adminLogin() {
-  const d = await fetch('/api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: $('#apw').value }) }).then(r => r.json());
-  if (d.error) return toast(d.error);
-  const list = await fetch('/api/admin/payments', { headers: { 'X-Admin-Token': d.adminToken } }).then(r => r.json());
-  $('#adminList').innerHTML = (list.payments || []).map(x => `<div class="set-row"><span>${esc(x.plan)} ¥${x.amount_cny} · ${esc(x.status)}</span><button class="opt-pill" onclick="approveOrder('${d.adminToken}','${x.id}')">通过开通</button></div>`).join('') || '暂无付款单';
+  try {
+    const d = await api('/api/admin/login', { method: 'POST', body: JSON.stringify({ password: $('#apw').value }) });
+    adminToken = d.adminToken;
+    await renderAdminList();
+  } catch (e) { toast(e.message); }
+}
+async function renderAdminList() {
+  let list;
+  try { list = await api('/api/admin/payments', { headers: { 'X-Admin-Token': adminToken } }); }
+  catch (e) { return toast(e.message); }
+  $('#adminList').innerHTML = (list.payments || []).map(x => {
+    const who = x.payer_name || x.payer_account || '';
+    const mail = x.payer_email || '';
+    const whoLine = who && mail && mail !== who ? `${esc(who)}（${esc(mail)}）` : esc(who || mail || x.user_id);
+    const when = new Date(x.created_at).toLocaleString('zh-CN', { hour12: false });
+    const until = x.status === 'approved' && x.payer_plan_until ? ` · 开通至 ${new Date(x.payer_plan_until).toLocaleDateString('zh-CN')}` : '';
+    return `<div class="admin-order">
+      <div class="ao-who">${whoLine}</div>
+      <div class="ao-line">${esc(PLAN_NAMES[x.plan] || x.plan)} · ¥${x.amount_cny} · ${esc(x.months)}个月 · ${esc(when)}</div>
+      <div class="ao-line">状态：${esc(PAY_STATUS[x.status] || x.status)}${esc(until)}</div>
+      ${x.status === 'pending' ? `<div class="ao-actions">
+        <button class="opt-pill" onclick="approveOrder('${adminToken}','${x.id}')">确认开通</button>
+        <button class="opt-pill danger" onclick="rejectOrder('${adminToken}','${x.id}')">拒绝 / 作废</button>
+      </div>` : ''}
+    </div>`;
+  }).join('') || '暂无付款单';
 }
 async function approveOrder(tok, id) {
-  await fetch('/api/admin/approve', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Token': tok }, body: JSON.stringify({ id }) });
-  toast('已开通'); adminLogin();
+  let d;
+  try { d = await api('/api/admin/approve', { method: 'POST', headers: { 'X-Admin-Token': tok }, body: JSON.stringify({ id }) }); }
+  catch (e) { return toast(e.message); }
+  toast('已开通' + (d.plan_until ? '，开通至 ' + new Date(d.plan_until).toLocaleDateString('zh-CN') : ''));
+  await renderAdminList();
+}
+async function rejectOrder(tok, id) {
+  if (!confirm('确定把这张付款单作废吗？作废后该用户不会开通。')) return;
+  try { await api('/api/admin/reject', { method: 'POST', headers: { 'X-Admin-Token': tok }, body: JSON.stringify({ id }) }); }
+  catch (e) { return toast(e.message); }
+  toast('已作废');
+  await renderAdminList();
 }
