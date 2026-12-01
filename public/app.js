@@ -64,7 +64,6 @@ let adminToken = ''; // 管理后台登录后持有
 let deepThink = false, searchOn = false, videoDur = 5, lastUserMsg = '';
 let settingsStack = [];
 const ACCENTS = { blue: '#2563eb', purple: '#7c5cff', green: '#10a37f', orange: '#ea580c', pink: '#db2777', red: '#dc2626', black: '#0d0d0d' };
-const ACCENT_NAMES = { blue: '蓝', purple: '紫', green: '绿', orange: '橙', pink: '粉', red: '红', black: '黑' };
 // __I18N_START__
 // 界面语言词典（zh/en/ja）：设置 → 常规 → 应用语言切换后整个界面立即变成对应语言，
 // 选择保存在账号设置（服务端）+ 本地缓存，换设备登录也能保持。t(k) 取当前语言的文案，
@@ -98,7 +97,7 @@ zh: {
   nickname: '昵称', nickname_ph: '昵称', nickname_ph2: '希望 AI 怎么称呼你', save: '保存', saved: '已保存', nickname_saved: '昵称已保存',
   app_language: '应用语言', current_language: '当前语言', lang_zh: '简体中文', lang_en: 'English', lang_ja: '日本語', lang_changed: '语言已切换',
   visual_answer: '可视化回答', home_suggestions: '首页建议', web_search: '网络搜索', library_search: '资料库搜索', reference_photo: '参考照片',
-  reference_photo_note: '上传后，图片生成时可选用它作为参考图（走 Pollinations img2img）。',
+  reference_photo_note: '上传后，图片生成时可选用它作为参考图（走 Pollinations img2img）。', avatar: '头像', plus_monthly_label: 'Plus ¥20/月', doubao_month_label: '豆包高级 · 连续包月 ¥500', doubao_year_label: '豆包高级 · 连续包年 ¥5088', admin_note: '管理后台独立于普通账号，需站长设置的管理员密码（ADMIN_PASSWORD）。', admin_pw_ph: '管理员密码', admin_enter: '进入', admin_approve: '确认开通', admin_reject: '拒绝 / 作废', admin_reject_confirm: '确定把这张付款单作废吗？作废后该用户不会开通。', admin_approved: '已开通', admin_rejected: '已作废', admin_until: '开通至', months_unit: '个月', status_label: '状态', conn_setup_steps_detail: 'Google Cloud / Notion / Slack 官网免费创建应用 → 拿到 Client ID / Secret → 站长填进服务器环境变量后即可用 OAuth 连接。', conn_search_web_ph: '搜索，例如：北京天气', codex_prefix_gen: '请写出满足以下需求的代码，并给出简短说明：\n', codex_prefix_explain: '请逐段解释以下代码是做什么的、关键逻辑是什么：\n', codex_prefix_fix: '请找出以下代码的 Bug 并给出修复后的完整代码：\n', codex_prefix_optimize: '请优化以下代码（性能/可读性），并说明改了什么：\n', codex_prefix_test: '请为以下代码写出单元测试：\n',
   account: '账户', email: '电子邮件', not_bound: '未绑定', age: '年龄', not_set: '未设置', subscription: '订阅', until: '至',
   login_records: '登录记录', no_records: '暂无记录', change_avatar: '更换头像', avatar_saved: '头像已更换', avatar_failed: '换头像失败：',
   personality: '个性', about_you: '让 AI 了解你', about_you_ph: '比如：职业、兴趣、常用语言……（每次聊天都会告诉 AI）',
@@ -189,7 +188,7 @@ en: {
   nickname: 'Nickname', nickname_ph: 'Nickname', nickname_ph2: 'What should the AI call you?', save: 'Save', saved: 'Saved', nickname_saved: 'Nickname saved',
   app_language: 'App language', current_language: 'Current language', lang_zh: 'Simplified Chinese', lang_en: 'English', lang_ja: '日本語', lang_changed: 'Language changed',
   visual_answer: 'Visual answers', home_suggestions: 'Home suggestions', web_search: 'Web search', library_search: 'Library search', reference_photo: 'Reference photos',
-  reference_photo_note: 'After uploading, you can pick it as a reference when generating images (via Pollinations img2img).',
+  reference_photo_note: 'After uploading, you can pick it as a reference when generating images (via Pollinations img2img).', avatar: 'Avatar', plus_monthly_label: 'Plus ¥20/month', doubao_month_label: 'Doubao Pro · Monthly ¥500', doubao_year_label: 'Doubao Pro · Yearly ¥5088', admin_note: 'The admin panel is separate from regular accounts and needs the admin password set by the site admin (ADMIN_PASSWORD).', admin_pw_ph: 'Admin password', admin_enter: 'Enter', admin_approve: 'Approve', admin_reject: 'Reject', admin_reject_confirm: 'Are you sure you want to void this payment order? The user will not be activated.', admin_approved: 'Activated', admin_rejected: 'Voided', admin_until: 'Activated until', months_unit: ' months', status_label: 'Status', conn_setup_steps_detail: 'Create a free app on Google Cloud / Notion / Slack, get the Client ID / Secret, and ask the site admin to add them to the server environment variables to enable OAuth.', conn_search_web_ph: 'Search, e.g. Beijing weather', codex_prefix_gen: 'Write code that meets the following requirements, with a brief explanation:\n', codex_prefix_explain: 'Explain step by step what this code does and what the key logic is:\n', codex_prefix_fix: 'Find the bugs in this code and give the complete fixed code:\n', codex_prefix_optimize: 'Optimize this code (performance / readability) and explain what you changed:\n', codex_prefix_test: 'Write unit tests for this code:\n',
   account: 'Account', email: 'Email', not_bound: 'Not linked', age: 'Age', not_set: 'Not set', subscription: 'Subscription', until: 'until',
   login_records: 'Login history', no_records: 'No records yet', change_avatar: 'Change avatar', avatar_saved: 'Avatar updated', avatar_failed: 'Failed to change avatar: ',
   personality: 'Personality', about_you: 'What should ChatGPT know about you?', about_you_ph: 'e.g. your job, interests, preferred language… (sent to the AI with every chat)',
@@ -280,7 +279,7 @@ ja: {
   nickname: 'ニックネーム', nickname_ph: 'ニックネーム', nickname_ph2: 'AIに何と呼ばれたいですか', save: '保存', saved: '保存しました', nickname_saved: 'ニックネームを保存しました',
   app_language: 'アプリの言語', current_language: '現在の言語', lang_zh: '簡体字中国語', lang_en: 'English', lang_ja: '日本語', lang_changed: '言語を変更しました',
   visual_answer: 'ビジュアル回答', home_suggestions: 'ホームのおすすめ', web_search: 'Web検索', library_search: 'ライブラリ検索', reference_photo: '参考写真',
-  reference_photo_note: 'アップロード後、画像生成時に参考として選べます（Pollinations img2img）。',
+  reference_photo_note: 'アップロード後、画像生成時に参考として選べます（Pollinations img2img）。', avatar: 'アバター', plus_monthly_label: 'Plus ¥20/月', doubao_month_label: '豆包プロ・月額 ¥500', doubao_year_label: '豆包プロ・年額 ¥5088', admin_note: '管理パネルは一般アカウントとは別で、サイト管理者が設定した管理者パスワード（ADMIN_PASSWORD）が必要です。', admin_pw_ph: '管理者パスワード', admin_enter: '入る', admin_approve: '承認する', admin_reject: '拒否する', admin_reject_confirm: 'この支払い注文を無効にしますか？無効にすると、このユーザーは有効化されません。', admin_approved: '有効化しました', admin_rejected: '無効化しました', admin_until: '有効期限', months_unit: 'か月', status_label: 'ステータス', conn_setup_steps_detail: 'Google Cloud / Notion / Slack の公式サイトで無料アプリを作成し、Client ID / Secret を取得して、サイト管理者にサーバーの環境変数へ設定してもらうと OAuth 接続が使えます。', conn_search_web_ph: '検索（例：北京の天気）', codex_prefix_gen: '以下の要件を満たすコードを書き、簡単な説明を付けてください：\n', codex_prefix_explain: '以下のコードが何をしているか、重要なロジックは何かを段落ごとに説明してください：\n', codex_prefix_fix: '以下のコードのバグを見つけ、修正後の完全なコードを提示してください：\n', codex_prefix_optimize: '以下のコードを最適化し（性能・可読性）、変更内容を説明してください：\n', codex_prefix_test: '以下のコードの単体テストを書いてください：\n',
   account: 'アカウント', email: 'メールアドレス', not_bound: '未連携', age: '年齢', not_set: '未設定', subscription: 'サブスクリプション', until: 'まで',
   login_records: 'ログイン履歴', no_records: '記録がありません', change_avatar: 'アバターを変更', avatar_saved: 'アバターを変更しました', avatar_failed: 'アバターの変更に失敗しました：',
   personality: '個性', about_you: 'AIに知ってほしいこと', about_you_ph: '例：職業、趣味、よく使う言語……（毎回のチャットでAIに伝えます）',
@@ -347,6 +346,9 @@ ja: {
 // __I18N_END__
 // 当前语言（settings.language，zh/en/ja；非法值回退 zh）
 function curLang() { return ['zh', 'en', 'ja'].includes(settings.language) ? settings.language : 'zh'; }
+// 日期按当前界面语言格式化（之前多处写死 'zh-CN'，切到日语后日期仍是中文格式）。
+function localeStr(date, opts) { const loc = curLang() === 'zh' ? 'zh-CN' : curLang() === 'ja' ? 'ja-JP' : 'en-US'; return new Date(date).toLocaleString(loc, opts || { hour12: false }); }
+function localeDate(date) { const loc = curLang() === 'zh' ? 'zh-CN' : curLang() === 'ja' ? 'ja-JP' : 'en-US'; return new Date(date).toLocaleDateString(loc); }
 function t(k) { const l = curLang(); return (I18N[l] && I18N[l][k] !== undefined ? I18N[l][k] : I18N.zh[k] !== undefined ? I18N.zh[k] : k); }
 // 应用语言：改 <html lang> + 静态文案 + 重画侧边栏/顶栏/输入区/设置页（不清空当前对话）。
 // 在 init 首屏和每次保存语言后调用。
@@ -397,7 +399,11 @@ function applyTheme() {
 async function saveSettings(patch) {
   settings = { ...settings, ...patch };
   applyTheme();
-  if ('language' in patch) applyLanguage();
+  // 本地优先：先写缓存、再立即应用语言，哪怕接口失败或渲染中途抛错，
+  // 刷新后语言也已是新值（之前 cacheLocal() 只在 POST 成功分支、applyLanguage() 在 try 外，
+  // 任何一次失败都会导致“切换完刷新就还原”）。
+  cacheLocal();
+  if ('language' in patch) { try { applyLanguage(); } catch (e) { console.warn('applyLanguage failed', e); } }
   try { const d = await api('/api/me/settings', { method: 'POST', body: JSON.stringify(patch) }); settings = d.settings; applyTheme(); if ('language' in patch) applyLanguage(); cacheLocal(); }
   catch (e) { toast(t('save_failed') + e.message); }
 }
@@ -422,12 +428,14 @@ function md(src) {
   let s = esc(src);
   const blocks = [];
   s = s.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
-    blocks.push(`<pre><div class="code-head"><span>${esc(lang || 'code')}</span><button data-copy-code="${blocks.length}">复制代码</button></div><code>${code.replace(/^\n|\n$/g, '')}</code></pre>`);
+    blocks.push(`<pre><div class="code-head"><span>${esc(lang || 'code')}</span><button data-copy-code="${blocks.length}">${t('copy_code')}</button></div><code>${code.replace(/^\n|\n$/g, '')}</code></pre>`);
     return `\u0000${blocks.length - 1}\u0000`;
   });
   s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
   s = s.replace(/^### (.*)$/gm, '<h3>$1</h3>').replace(/^## (.*)$/gm, '<h2>$1</h2>').replace(/^# (.*)$/gm, '<h1>$1</h1>');
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  // 图片语法（聊天图片意图返回的 ![图片](url)）：必须在链接替换之前，否则链接正则会把图片吃掉。
+  s = s.replace(/!\[([^\]]*)\]\((https?:[^)\s]+|data:image\/[^)\s]+)\)/g, '<img src="$2" alt="$1" style="max-width:100%;border-radius:8px">');
   s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
   s = s.replace(/^&gt; (.*)$/gm, '<blockquote>$1</blockquote>');
   s = s.replace(/^---$/gm, '<hr>');
@@ -747,6 +755,7 @@ function renderSidebar() {
   $('#btnAvatar').innerHTML = me?.avatar ? `<img src="${esc(me.avatar)}">` : initial;
 }
 function renderTopbar() {
+  ensureCurModelValid(); // 顶栏每次重画都校验：当前模型未配置就自动切到已配置的
   const m = models.find(x => x.id === curModel);
   $('#modelBtnLabel').textContent = curModel === 'auto' ? t('model_auto') : (m ? shortModelLabel(m) : 'ChatGPT');
   const pill = $('#plusPill');
@@ -791,6 +800,22 @@ function pickInitialImageModelId(imageModels, savedId, curId, locked) {
   return picked?.id || (imageModels && imageModels[0] ? imageModels[0].id : 'flux');
 }
 // __PICK_INITIAL_MODEL_END__
+// 页面加载后 / 顶栏每次重画时校验当前模型：已存选择若未配置或被锁定，自动切到
+// 第一个已配置的免费模型（优先 Pollinations）并写回本地 + 服务端。
+// 根因（2026-12-01 16:22 线上实测）：测试账号在 15:26 验证里选过 Cohere，
+// settings.model / kenan_model 都存了它；pickInitialModelId 虽然会拒绝未配置的已存选择，
+// 但恢复路径之后没有任何二次校验，顶栏也不校验，于是默认仍是未配置的 Cohere，
+// 发消息全靠服务端兜底（Pollinations 代答）才回。
+function ensureCurModelValid() {
+  if (!models.length || !me || curModel === 'auto') return;
+  const m = models.find(x => x.id === curModel);
+  if (m && !modelLocked(m) && m.configured !== false) return;
+  const next = pickInitialModelId(models, '', '', modelLocked);
+  if (!next || next === curModel) return;
+  curModel = next;
+  localStorage.setItem('kenan_model', next);
+  saveSettings({ model: next });
+}
 function renderImageModels() {
   const row = $('#imgModelRow');
   if (!imageModels.length) { row.innerHTML = ''; return; }
@@ -821,7 +846,8 @@ function openModelMenu() {
     html += `<button class="m-item" data-model="${m.id}">
       <span style="flex:1"><span class="m-name">${esc(shortModelLabel(m))}
         ${m.tier !== 'free' ? `<span class="badge ${m.tier === 'doubao' ? 'purple' : ''}">${tierName[m.tier]}</span>` : ''}
-        ${locked ? `<span class="badge lock">${t('locked_tag')}</span>` : ''}</span>
+        ${locked ? `<span class="badge lock">${t('locked_tag')}</span>` : ''}
+        ${m.configured === false ? `<span class="badge lock">${t('not_configured')}</span>` : ''}</span>
         <span class="m-desc">${esc(m.label)}${locked ? ' · ' + t('needs_upgrade') : ''}</span></span>
       ${m.id === curModel ? `<span class="m-check">✓</span>` : ''}</button>`;
   }
@@ -1082,6 +1108,13 @@ async function streamChat(payload, onDelta) {
 // 聊天主入口：先走流式逐字显示；流中断/失败时整段 /api/chat 兜底一次，不直接报错。
 // 返回最终数据（done 事件或整段接口的 JSON），含 text / thinking / model / conversationId /
 // fallbackNote / routeNote / fast。
+// 聊天图片意图：服务端返回 imageUrl 时把气泡换成图片（与“图片”按钮的展示一致）。
+function renderImageDone(row, d) {
+  const cap = d.text || '';
+  row.outerHTML = `<div class="msg-row"><div class="msg-ai"><div class="media-result"><img src="${esc(d.imageUrl)}" alt="${t('chip_image')}"></div>${cap ? `<div class="media-cap">${esc(cap)}</div>` : ''}</div></div>`;
+  if (d.fallbackNote) toast(d.fallbackNote, 4000);
+  scrollBottom();
+}
 async function chatWithStream(payload, row) {
   let full = '', thinking = '', dirty = false, timer = null;
   const notePrefix = d => (d.fallbackNote ? '（' + d.fallbackNote + '）\n\n' : '') + (d.routeNote ? '（' + d.routeNote + '）\n\n' : '');
@@ -1100,6 +1133,8 @@ async function chatWithStream(payload, row) {
       if (!timer) timer = setInterval(flush, 80);
     });
     if (timer) { clearInterval(timer); timer = null; }
+    // 图片意图：流式 done 带 imageUrl，直接渲染成图片，不走文字气泡。
+    if (done.imageUrl) { renderImageDone(row, done); return done; }
     full = done.text || full; thinking = done.thinking || '';
     row.innerHTML = aiRowHtml(md(notePrefix(done) + full), thinking);
     bindMsgButtons();
@@ -1109,6 +1144,7 @@ async function chatWithStream(payload, row) {
     if (timer) { clearInterval(timer); timer = null; }
     // 流式失败 → 整段接口兜底一次（服务端整段链自己还会换渠道重试）
     const d = await api('/api/chat', { method: 'POST', body: JSON.stringify(payload) });
+    if (d.imageUrl) { renderImageDone(row, d); return d; }
     await typewriter(row, { role: 'assistant', content: notePrefix(d) + d.text, thinking: d.thinking });
     return d;
   }
@@ -1262,7 +1298,8 @@ function renderSettings(page) {
   const el = $('#settingsInner');
   currentSettingsPage = page || 'main';
   try {
-    if (page !== 'main') settingsStack.push(page);
+    // 语言切换会重画当前页：不重复入栈，否则 settingsBack 要多按一次才回到上一页。
+    if (page !== 'main' && settingsStack[settingsStack.length - 1] !== page) settingsStack.push(page);
     if (page === 'main') return renderSettingsMain(el);
   const pages = {
     account: renderAccount, customize: renderCustomize, general: renderGeneral, usage: renderUsage,
@@ -1338,7 +1375,7 @@ function renderAccount(el) {
   const loc = curLang() === 'zh' ? 'zh-CN' : curLang() === 'ja' ? 'ja-JP' : 'en-US';
   el.innerHTML = setTop(t('account')) + `
     <div class="acct-hero"><span class="av-wrap">
-      ${me?.avatar ? `<img src="${esc(me.avatar)}">` : `<img src="/conan.jpg" alt="头像">`}
+      ${me?.avatar ? `<img src="${esc(me.avatar)}">` : `<img src="/conan.jpg" alt="${t('avatar')}">`}
       <button class="av-edit" onclick="avatarUpload()" title="${t('change_avatar')}">${I.pen}</button></span></div>
     <input type="file" id="avatarFile" accept="image/*" style="display:none">
     <div class="set-card">
@@ -1681,11 +1718,11 @@ async function codexRun(kind) {
   const text = (input?.value || '').trim();
   if (!text) return toast(t('codex_prompt_ph'));
   const prefix = {
-    gen: '请写出满足以下需求的代码，并给出简短说明：\n',
-    explain: '请逐段解释以下代码是做什么的、关键逻辑是什么：\n',
-    fix: '请找出以下代码的 Bug 并给出修复后的完整代码：\n',
-    optimize: '请优化以下代码（性能/可读性），并说明改了什么：\n',
-    test: '请为以下代码写出单元测试：\n',
+    gen: t('codex_prefix_gen'),
+    explain: t('codex_prefix_explain'),
+    fix: t('codex_prefix_fix'),
+    optimize: t('codex_prefix_optimize'),
+    test: t('codex_prefix_test'),
   }[kind] || '';
   const out = document.getElementById('codexOut');
   codexBusy = true;
@@ -1722,7 +1759,7 @@ function renderRemote(el) {
       <img src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(url)}" style="width:180px;height:180px;border-radius:8px" alt="QR">
     </div></div>
     <div class="set-label">${t('remote_devices')}</div>
-    <div class="set-card"><div class="kv"><div class="v">${(logins || []).length ? logins.slice(0, 5).map(l => `${esc(l.method || '')} · ${new Date(l.created_at).toLocaleString('zh-CN', { hour12: false })}${l.ip ? ' · ' + esc(l.ip) : ''}`).join('<br>') : t('no_records')}</div></div>
+    <div class="set-card"><div class="kv"><div class="v">${(logins || []).length ? logins.slice(0, 5).map(l => `${esc(l.method || '')} · ${localeStr(l.created_at)}${l.ip ? ' · ' + esc(l.ip) : ''}`).join('<br>') : t('no_records')}</div></div>
     <button class="btn-wide" onclick="logoutOtherDevices()">${t('remote_logout_all')}</button></div>`;
 }
 // ---------- 设置页：连接器 ----------
@@ -1731,7 +1768,7 @@ function renderConnectors(el) {
     <div class="set-card"><div class="kv"><div class="v">${t('connectors_note')}</div></div></div>
     <div class="set-label">${t('conn_websearch')}</div>
     <div class="set-card"><div class="kv"><div class="v">${t('conn_websearch_desc')}</div>
-      <div style="display:flex;gap:8px;margin-top:8px"><input class="f-input" id="connSearchInput" style="margin:0;flex:1" placeholder="${t('conn_search_repo_ph').replace('公开仓库', '搜索')}"><button class="btn-wide blue" style="margin:0;width:auto" onclick="testWebSearch()">${t('conn_test')}</button></div>
+      <div style="display:flex;gap:8px;margin-top:8px"><input class="f-input" id="connSearchInput" style="margin:0;flex:1" placeholder="${t('conn_search_web_ph')}"><button class="btn-wide blue" style="margin:0;width:auto" onclick="testWebSearch()">${t('conn_test')}</button></div>
       <div id="connSearchOut" class="v" style="margin-top:8px"></div>
     </div></div>
     <div class="set-label">${t('conn_github')}</div>
@@ -1746,7 +1783,7 @@ function renderConnectors(el) {
       <div class="set-row"><span>Google Drive</span><span class="r-val">${t('conn_drive_desc')} · ${t('not_connected')}</span></div>
       <div class="set-row"><span>Notion</span><span class="r-val">${t('conn_notion_desc')} · ${t('not_connected')}</span></div>
       <div class="set-row"><span>Slack</span><span class="r-val">${t('conn_slack_desc')} · ${t('not_connected')}</span></div>
-      <div class="kv"><div class="v">${t('conn_setup_steps')}：Google Cloud / Notion / Slack 官网免费创建应用 → 拿到 Client ID / Secret → 站长填进服务器环境变量后即可用 OAuth 连接。</div></div>
+      <div class="kv"><div class="v">${t('conn_setup_steps')}：${t('conn_setup_steps_detail')}</div></div>
     </div>`;
   refreshGithubStatus();
 }
@@ -1797,7 +1834,7 @@ async function searchGithub() {
 function renderWallet(el) {
   el.innerHTML = setTop(t('wallet')) + `
     <div class="set-card"><div class="kv">
-      <div class="k">${t('wallet_plan')}</div><div class="v">${me?.plan === 'plus' ? 'Plus' : me?.plan === 'doubao' ? t('doubao_plan') : t('free_plan')}${me?.plan_until ? ' · ' + t('until') + ' ' + new Date(me.plan_until).toLocaleDateString('zh-CN') : ''}</div>
+      <div class="k">${t('wallet_plan')}</div><div class="v">${me?.plan === 'plus' ? 'Plus' : me?.plan === 'doubao' ? t('doubao_plan') : t('free_plan')}${me?.plan_until ? ' · ' + t('until') + ' ' + localeDate(me.plan_until) : ''}</div>
       <div class="k">${t('wallet_usage')}</div><div class="v">${usage?.used || 0} / ${usage?.limit || 100}</div>
     </div></div>
     <div class="set-label">${t('wallet_orders')}</div>
@@ -1811,7 +1848,7 @@ async function loadWalletOrders() {
   try {
     const r = await api('/api/me/payments');
     const list = r.payments || [];
-    box.innerHTML = list.length ? list.map(o => `<div class="kv" style="margin-bottom:8px"><div class="k">${esc(PLAN_NAMES[o.plan] || o.plan)} · ¥${o.amount_cny}</div><div class="v">${t('wallet_order_status')}：${o.status === 'approved' ? t('wallet_approved') : o.status === 'rejected' ? t('wallet_rejected') : t('wallet_pending')}${o.approved_at ? ' · ' + new Date(o.approved_at).toLocaleDateString('zh-CN') : ''}</div></div>`).join('') : `<div class="v">${t('wallet_no_orders')}</div>`;
+    box.innerHTML = list.length ? list.map(o => `<div class="kv" style="margin-bottom:8px"><div class="k">${esc(planName(o.plan))} · ¥${o.amount_cny}</div><div class="v">${t('wallet_order_status')}：${o.status === 'approved' ? t('wallet_approved') : o.status === 'rejected' ? t('wallet_rejected') : t('wallet_pending')}${o.approved_at ? ' · ' + localeDate(o.approved_at) : ''}</div></div>`).join('') : `<div class="v">${t('wallet_no_orders')}</div>`;
   } catch { box.innerHTML = `<div class="v">${t('send_failed')}</div>`; }
 }
 // ---------- 设置页：安全凭证存储（BYOK） ----------
@@ -1919,7 +1956,7 @@ async function testNotify() {
 function renderDevices(el) {
   el.innerHTML = setTop(t('devices')) + `
     <div class="set-card"><div class="kv"><div class="v">${t('dev_note')}</div></div></div>
-    <div class="set-card">${(logins || []).length ? logins.map((l, i) => `<div class="set-row"><span>${esc(l.method || t('dev_unknown'))}${i === 0 ? ' · ' + t('dev_current') : ''}</span><span class="r-val">${new Date(l.created_at).toLocaleString('zh-CN', { hour12: false })}${l.ip ? ' · ' + esc(l.ip) : ''}</span></div>${l.user_agent ? `<div class="kv"><div class="v" style="font-size:12px;word-break:break-all">${esc(l.user_agent)}</div></div>` : ''}`).join('') : `<div class="kv"><div class="v">${t('no_records')}</div></div>`}</div>
+    <div class="set-card">${(logins || []).length ? logins.map((l, i) => `<div class="set-row"><span>${esc(l.method || t('dev_unknown'))}${i === 0 ? ' · ' + t('dev_current') : ''}</span><span class="r-val">${localeStr(l.created_at)}${l.ip ? ' · ' + esc(l.ip) : ''}</span></div>${l.user_agent ? `<div class="kv"><div class="v" style="font-size:12px;word-break:break-all">${esc(l.user_agent)}</div></div>` : ''}`).join('') : `<div class="kv"><div class="v">${t('no_records')}</div></div>`}</div>
     <button class="btn-wide" onclick="logoutOtherDevices()">${t('logout_other')}</button>`;
 }
 // ---------- 设置页：应用锁 ----------
@@ -2302,14 +2339,14 @@ function renderPlus(el) {
   el.innerHTML = setTop(t('get_plus_title')) + `
     <div class="plus-hero"><h2>ChatGPT Plus</h2><p class="note">${t('plus_sub')}</p></div>
     <div class="set-card"><table class="plan-table">
-      <tr><th></th><th>${t('free_plan')}</th><th>Plus ¥20/月</th></tr>
+      <tr><th></th><th>${t('free_plan')}</th><th>${t('plus_monthly_label')}</th></tr>
       <tr><td>${t('monthly_times')}</td><td>100</td><td>1000</td></tr>
       <tr><td>${t('reasoning_models')}</td><td>${t('free_tag')}</td><td>Fable 5.2 / GPT-5.5 / Opus 4.8 / Fusion</td></tr>
       <tr><td>${t('thinking_strength')}</td><td>${t('think_standard')}</td><td>${t('think_ultra')}</td></tr>
       <tr><td>${t('image_gen')}</td><td>Flux · 20 / ${t('this_month')}</td><td>Seedream / Nano Banana · 200 / ${t('this_month')}</td></tr>
       <tr><td>${t('video_gen')}</td><td>3 / ${t('this_month')}（${t('free_quota')}）</td><td>30 / ${t('this_month')}</td></tr>
     </table></div>
-    <button class="btn-wide blue" onclick="createOrder('plus','Plus ¥20/月')">${t('upgrade_plus_btn')}</button>
+    <button class="btn-wide blue" onclick="createOrder('plus', t('plus_monthly_label'))">${t('upgrade_plus_btn')}</button>
     <button class="btn-wide" onclick="renderSettings('doubao')">${t('see_doubao')}</button>
     <div class="set-card"><div class="kv"><div class="v">${t('plus_note')}${t('subscription')}：${esc(me?.plan === 'plus' ? 'Plus' : t('free_plan'))}</div></div></div>`;
 }
@@ -2322,8 +2359,8 @@ function renderDoubao(el) {
       <tr><td>${t('monthly_quota')}</td><td>60000</td><td>60000</td></tr>
       <tr><td>${t('peak_priority')}</td><td>✓</td><td>✓</td></tr>
     </table></div>
-    <button class="btn-wide blue" onclick="createOrder('doubao_month','豆包高级 · 连续包月 ¥500')">${t('monthly')}</button>
-    <button class="btn-wide" onclick="createOrder('doubao_year','豆包高级 · 连续包年 ¥5088')">${t('yearly')}</button>
+    <button class="btn-wide blue" onclick="createOrder('doubao_month', t('doubao_month_label'))">${t('monthly')}</button>
+    <button class="btn-wide" onclick="createOrder('doubao_year', t('doubao_year_label'))">${t('yearly')}</button>
     <p class="note" style="text-align:center">${t('plus_note')}</p>`;
 }
 async function createOrder(plan, label) {
@@ -2339,18 +2376,19 @@ async function createOrder(plan, label) {
 
 // ---------- 管理后台 ----------
 function renderAdmin(el) {
-  el.innerHTML = setTop('管理后台') + `
+  el.innerHTML = setTop(t('admin')) + `
     <div class="set-card"><div class="kv">
-      <div class="v">管理后台独立于普通账号，需站长设置的管理员密码（ADMIN_PASSWORD）。</div>
+      <div class="v">${t('admin_note')}</div>
       <div id="adminLoginBox">
-        <input class="f-input" id="apw" type="password" placeholder="管理员密码" style="margin-top:12px">
-        <button class="btn-wide" onclick="adminLogin()">进入</button>
+        <input class="f-input" id="apw" type="password" placeholder="${t('admin_pw_ph')}" style="margin-top:12px">
+        <button class="btn-wide" onclick="adminLogin()">${t('admin_enter')}</button>
       </div>
       <div id="adminList" style="margin-top:12px"></div>
     </div></div>`;
 }
-const PLAN_NAMES = { plus: 'Plus', doubao_month: '豆包高级 · 连续包月', doubao_year: '豆包高级 · 连续包年' };
-const PAY_STATUS = { pending: '待确认', approved: '已开通', rejected: '已拒绝' };
+// 套餐名/付款状态名用函数实时取词典（不能是加载时求值的 const，否则切语言后仍是旧语言）。
+const planName = p => p === 'plus' ? 'Plus' : p === 'doubao_month' ? t('doubao_month_label') : p === 'doubao_year' ? t('doubao_year_label') : p;
+const payStatusName = s => s === 'pending' ? t('wallet_pending') : s === 'approved' ? t('wallet_approved') : s === 'rejected' ? t('wallet_rejected') : s;
 async function adminLogin() {
   try {
     const d = await api('/api/admin/login', { method: 'POST', body: JSON.stringify({ password: $('#apw').value }) });
@@ -2375,31 +2413,31 @@ async function renderAdminList() {
     const who = x.payer_name || x.payer_account || '';
     const mail = x.payer_email || '';
     const whoLine = who && mail && mail !== who ? `${esc(who)}（${esc(mail)}）` : esc(who || mail || x.user_id);
-    const when = new Date(x.created_at).toLocaleString('zh-CN', { hour12: false });
-    const until = x.status === 'approved' && x.payer_plan_until ? ` · 开通至 ${new Date(x.payer_plan_until).toLocaleDateString('zh-CN')}` : '';
+    const when = localeStr(x.created_at);
+    const until = x.status === 'approved' && x.payer_plan_until ? ` · ${t('admin_until')} ${localeDate(x.payer_plan_until)}` : '';
     return `<div class="admin-order">
       <div class="ao-who">${whoLine}</div>
-      <div class="ao-line">${esc(PLAN_NAMES[x.plan] || x.plan)} · ¥${x.amount_cny} · ${esc(x.months)}个月 · ${esc(when)}</div>
-      <div class="ao-line">状态：${esc(PAY_STATUS[x.status] || x.status)}${esc(until)}</div>
+      <div class="ao-line">${esc(planName(x.plan))} · ¥${x.amount_cny} · ${esc(x.months)}${t('months_unit')} · ${esc(when)}</div>
+      <div class="ao-line">${t('status_label')}：${esc(payStatusName(x.status))}${esc(until)}</div>
       ${x.status === 'pending' ? `<div class="ao-actions">
-        <button class="opt-pill" onclick="approveOrder('${adminToken}','${x.id}')">确认开通</button>
-        <button class="opt-pill danger" onclick="rejectOrder('${adminToken}','${x.id}')">拒绝 / 作废</button>
+        <button class="opt-pill" onclick="approveOrder('${adminToken}','${x.id}')">${t('admin_approve')}</button>
+        <button class="opt-pill danger" onclick="rejectOrder('${adminToken}','${x.id}')">${t('admin_reject')}</button>
       </div>` : ''}
     </div>`;
-  }).join('') || '暂无付款单';
+  }).join('') || t('wallet_no_orders');
 }
 async function approveOrder(tok, id) {
   let d;
   try { d = await api('/api/admin/approve', { method: 'POST', headers: { 'X-Admin-Token': tok }, body: JSON.stringify({ id }) }); }
   catch (e) { return toast(e.message); }
-  toast('已开通' + (d.plan_until ? '，开通至 ' + new Date(d.plan_until).toLocaleDateString('zh-CN') : ''));
+  toast(t('admin_approved') + (d.plan_until ? '，' + t('admin_until') + ' ' + localeDate(d.plan_until) : ''));
   await renderAdminList();
   await refreshMe(); // 开通的是当前登录账号时，套餐标签立刻变 Plus，不用刷新页面
 }
 async function rejectOrder(tok, id) {
-  if (!confirm('确定把这张付款单作废吗？作废后该用户不会开通。')) return;
+  if (!confirm(t('admin_reject_confirm'))) return;
   try { await api('/api/admin/reject', { method: 'POST', headers: { 'X-Admin-Token': tok }, body: JSON.stringify({ id }) }); }
   catch (e) { return toast(e.message); }
-  toast('已作废');
+  toast(t('admin_rejected'));
   await renderAdminList();
 }
