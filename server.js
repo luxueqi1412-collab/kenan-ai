@@ -221,6 +221,18 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { settings: getSettings(me.id) });
     }
     if (req.method === 'POST' && p === '/api/me/avatar') return json(res, 200, { note: '头像上传接口：前端把图片以 base64 传到这里，服务端存 uploads/ 并写 users.avatar（本骨架留接口，见 server.js 注释）' });
+    // ---- 修改密码：登录态才能调；先校验原密码，再把新密码哈希写入 credentials ----
+    if (req.method === 'POST' && p === '/api/auth/change-password') {
+      const b = await readBody(req);
+      const c = db.prepare('SELECT * FROM credentials WHERE user_id=?').get(me.id);
+      if (!c) return json(res, 400, { error: '当前账号未设置登录密码' });
+      const oldPw = String(b.oldPassword || ''), newPw = String(b.newPassword || '');
+      if (!checkPw(oldPw, c.salt, c.hash)) return json(res, 401, { error: '原密码错误' });
+      if (newPw.length < 6) return json(res, 400, { error: '新密码至少 6 位' });
+      const { salt, hash } = hashPw(newPw);
+      db.prepare('UPDATE credentials SET salt=?, hash=? WHERE user_id=?').run(salt, hash, me.id);
+      return json(res, 200, { ok: true });
+    }
     if (req.method === 'GET' && p === '/api/conversations') {
       return json(res, 200, { conversations: db.prepare('SELECT * FROM conversations WHERE user_id=? ORDER BY updated_at DESC').all(me.id) });
     }
@@ -238,20 +250,31 @@ const server = http.createServer(async (req, res) => {
       const model = MODELS.find(m => m.id === b.model) || MODELS[0];
       const tierRank = { free: 0, plus: 1, doubao: 2 }, planRank = { free: 0, plus: 1, doubao: 2 };
       if (tierRank[model.tier] > planRank[me.plan]) return json(res, 403, { error: '该模型需要升级：免费账号请升级 Plus / 豆包高级后再用。' });
-      if (usageCount(me.id) >= monthlyLimit(me.plan)) return json(res, 429, { error: '本月额度已用完，请升级或等下月重置。' });
+      // 临时聊天（temp=true）：不建会话、不写库、不计用量；多轮上下文由客户端随请求带来（history），服务端只做校验和截断。
+      const isTemp = b.temp === true;
+      if (!isTemp && usageCount(me.id) >= monthlyLimit(me.plan)) return json(res, 429, { error: '本月额度已用完，请升级或等下月重置。' });
       // 没配密钥时先返回，不建空对话、不写用户消息
       const _prov = process.env.LLM_PROVIDER || '';
       const _keyOk = (_prov === 'groq' && process.env.GROQ_API_KEY) || (_prov === 'gemini' && process.env.GEMINI_API_KEY) || (_prov === 'openai-compatible' && process.env.OPENAI_API_KEY && process.env.OPENAI_BASE_URL);
       if (!_keyOk) return json(res, 503, { error: 'NOT_CONFIGURED', message: '聊天未配置：请站长在服务器环境变量里填入 Groq 或 Gemini 的免费密钥（见 .env.example）。' });
-      const convId = b.conversationId || (() => { const id = uid(); db.prepare('INSERT INTO conversations(id,user_id,title,created_at,updated_at) VALUES(?,?,?,?,?)').run(id, me.id, String(b.message || '').slice(0, 20) || '新对话', now(), now()); return id; })();
-      const history = db.prepare('SELECT role,content FROM messages WHERE conv_id=? ORDER BY created_at DESC LIMIT 20').all(convId).reverse();
-      db.prepare('INSERT INTO messages(id,conv_id,role,content,model,created_at) VALUES(?,?,?,?,?,?)').run(uid(), convId, 'user', b.message, model.id, now());
+      let convId = null, history = [];
+      if (isTemp) {
+        if (Array.isArray(b.history)) history = b.history
+          .filter(m => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+          .map(m => ({ role: m.role, content: String(m.content).slice(0, 8000) })).slice(-20);
+      } else {
+        convId = b.conversationId || (() => { const id = uid(); db.prepare('INSERT INTO conversations(id,user_id,title,created_at,updated_at) VALUES(?,?,?,?,?)').run(id, me.id, String(b.message || '').slice(0, 20) || '新对话', now(), now()); return id; })();
+        history = db.prepare('SELECT role,content FROM messages WHERE conv_id=? ORDER BY created_at DESC LIMIT 20').all(convId).reverse();
+        db.prepare('INSERT INTO messages(id,conv_id,role,content,model,created_at) VALUES(?,?,?,?,?,?)').run(uid(), convId, 'user', b.message, model.id, now());
+      }
       const r = await callLLM(model.upstream, [...history, { role: 'user', content: b.message }], getSettings(me.id).thinking);
       if (r.status !== 200) return json(res, r.status, { error: r.error, message: r.message, conversationId: convId });
-      db.prepare('INSERT INTO messages(id,conv_id,role,content,model,thinking,created_at) VALUES(?,?,?,?,?,?,?)').run(uid(), convId, 'assistant', r.text, model.id, r.thinking || '', now());
-      db.prepare('UPDATE conversations SET updated_at=? WHERE id=?').run(now(), convId);
-      bumpUsage(me.id);
-      return json(res, 200, { conversationId: convId, text: r.text, thinking: r.thinking || '', model: model.id });
+      if (!isTemp) {
+        db.prepare('INSERT INTO messages(id,conv_id,role,content,model,thinking,created_at) VALUES(?,?,?,?,?,?,?)').run(uid(), convId, 'assistant', r.text, model.id, r.thinking || '', now());
+        db.prepare('UPDATE conversations SET updated_at=? WHERE id=?').run(now(), convId);
+        bumpUsage(me.id);
+      }
+      return json(res, 200, { conversationId: convId, text: r.text, thinking: r.thinking || '', model: model.id, temp: isTemp });
     }
     if (req.method === 'POST' && p === '/api/image') {
       if (!process.env.POLLINATIONS_API_KEY) return notConfigured(res, '图片生成');
@@ -272,21 +295,37 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { id, note: '付款单已创建，状态待确认：请按页面上的微信收款码付款，然后由站长在管理后台确认开通。' });
     }
     // ---- 管理后台：只有第一位注册用户 + 单独管理员密码 ----
-    if (req.method === 'GET' && p === '/api/admin/payments') {
+    function adminAuthed(req) {
       const tok = (req.headers['x-admin-token'] || '');
-      if (!ADMIN_PASSWORD || tok !== crypto.createHmac('sha256', JWT_SECRET).update('admin:' + ADMIN_PASSWORD).digest('hex')) return json(res, 401, { error: '无管理员权限' });
-      return json(res, 200, { payments: db.prepare('SELECT * FROM payments ORDER BY created_at DESC').all() });
+      return !!ADMIN_PASSWORD && tok === crypto.createHmac('sha256', JWT_SECRET).update('admin:' + ADMIN_PASSWORD).digest('hex');
+    }
+    if (req.method === 'GET' && p === '/api/admin/payments') {
+      if (!adminAuthed(req)) return json(res, 401, { error: '无管理员权限' });
+      return json(res, 200, { payments: db.prepare(`
+        SELECT p.*, u.account AS payer_account, u.email AS payer_email, u.name AS payer_name, u.plan_until AS payer_plan_until
+        FROM payments p LEFT JOIN users u ON u.id = p.user_id
+        ORDER BY p.created_at DESC`).all() });
     }
     if (req.method === 'POST' && p === '/api/admin/approve') {
       const b = await readBody(req);
-      const tok = (req.headers['x-admin-token'] || '');
-      if (!ADMIN_PASSWORD || tok !== crypto.createHmac('sha256', JWT_SECRET).update('admin:' + ADMIN_PASSWORD).digest('hex')) return json(res, 401, { error: '无管理员权限' });
+      if (!adminAuthed(req)) return json(res, 401, { error: '无管理员权限' });
       const pay = db.prepare('SELECT * FROM payments WHERE id=?').get(b.id);
       if (!pay) return json(res, 404, { error: '付款单不存在' });
+      if (pay.status === 'approved') return json(res, 400, { error: '该付款单已开通' });
       db.prepare('UPDATE payments SET status=? WHERE id=?').run('approved', b.id);
       const plan = pay.plan === 'plus' ? 'plus' : 'doubao';
       const until = new Date(Date.now() + pay.months * 30 * 864e5).toISOString();
       db.prepare('UPDATE users SET plan=?, plan_until=? WHERE id=?').run(plan, until, pay.user_id);
+      return json(res, 200, { ok: true, plan, plan_until: until });
+    }
+    if (req.method === 'POST' && p === '/api/admin/reject') {
+      const b = await readBody(req);
+      if (!adminAuthed(req)) return json(res, 401, { error: '无管理员权限' });
+      const pay = db.prepare('SELECT * FROM payments WHERE id=?').get(b.id);
+      if (!pay) return json(res, 404, { error: '付款单不存在' });
+      if (pay.status === 'approved') return json(res, 400, { error: '该付款单已开通，不能作废' });
+      if (pay.status === 'rejected') return json(res, 400, { error: '该付款单已作废' });
+      db.prepare('UPDATE payments SET status=? WHERE id=?').run('rejected', b.id);
       return json(res, 200, { ok: true });
     }
     if (req.method === 'GET' && (p === '/' || !p.startsWith('/api/'))) {
