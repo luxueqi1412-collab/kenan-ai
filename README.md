@@ -32,7 +32,7 @@
 
 免费档只放确实有免费额度的模型；Plus 档放 2026 年底真正最强的那批模型；视频只接真能出逼真会动视频的模型（带原生动作，带声音的优先），幻灯片、拼帧、图片平移一律不算视频。没配 key 的渠道返回 503“未配置”，不挂假名字、不伪造回答。
 
-### 免费聊天模型（无需绑卡，全部要 key——除了 Pollinations 匿名）
+### 免费聊天模型（无需绑卡，全部要 key——除了 Pollinations 匿名和 AI Horde 文本免 key）
 
 | 模型 | 渠道 | 免费额度 | 申请处 | key 环境变量 |
 |---|---|---|---|---|
@@ -43,7 +43,9 @@
 | GPT-4o-mini | ChatAnywhere（GitHub 开源项目 chatanywhere/GPT_API_free，45.7k stars） | 200 次/天 | 绑定 GitHub 领 key | CHATANYWHERE_API_KEY |
 | Gemma 4 31B、Nemotron 3 Super | OpenRouter `:free` | 20 次/分钟、50 次/天 | openrouter.ai/keys | OPENROUTER_API_KEY |
 | Pollinations（GPT-OSS 120B） | Pollinations（GitHub 开源项目 pollinations/pollinations） | 匿名 100 次/天/IP | 无需 key；有 key 在 enter.pollinations.ai 领 | OPENAI_API_KEY |
-| GPT-4o、GPT-4o-mini、DeepSeek-R1、Llama 3.3 70B | **GitHub Models**（GitHub 自己的免费推理） | 低档 15 次/分钟、150 次/天；高档 10 次/分钟、50 次/天；推理模型 8–15 次/天；实验用途 | github.com/settings/tokens 新建 fine-grained PAT（勾选 models:read） | GITHUB_TOKEN |
+| Command A、Command A+ | Cohere（试用 key，OpenAI 兼容端点） | 1000 次/月、20 次/分钟 | cohere.com 注册即自动发试用 key | COHERE_API_KEY |
+| Agnes 3.0 Flash | Agnes AI（新加坡，OpenAI 兼容端点） | 免费 key $0 限时推广，文本 20 次/分钟 | platform.agnes-ai.com 注册领 key | AGNES_API_KEY |
+| 匿名文本（社区小模型，最后兜底） | AI Horde（志愿者 GPU 池） | 匿名免 key，排队慢 | 无需 key（aihorde.net） | — |
 | GLM-4.7-Flash、GLM-4-Flash | 智谱 BigModel（国内站） | 免费，200K 上下文 | open.bigmodel.cn | ZHIPU_API_KEY |
 | Qwen3 32B | SiliconFlow（硅基流动） | 注册赠金 ¥14（国内站）/ $1（国际站） | siliconflow.cn | SILICONFLOW_API_KEY |
 | Llama 3.1 70B、Mixtral 8x7B | glhf.chat | 免费不限量 | glhf.chat 邮箱注册 | GLHF_API_KEY |
@@ -66,12 +68,15 @@ Pollinations 真实代理：Flux 免费无需 key（每月上限：免费 20 张
 
 第 2 轮新增免费图片渠道（免费档都可用）：Cloudflare FLUX.1-schnell（免费 10000 Neurons/天，约 57 张/天，需 CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID）；AI Horde（真正免费、**免 key**，志愿者 GPU 池，512x512 约 1–3 分钟，慢但无限免费兜底）；智谱 CogView-3-Flash（免费，需 ZHIPU_API_KEY）。
 
+第 3 轮新增免费图片渠道：Agnes Image 2.1 Flash（免费 key $0 限时，1K 约 20 次/分钟，需 AGNES_API_KEY）。
+
 ### 视频聚合（依次尝试，额度用完/报错自动换下一个；异步任务，202 + 轮询）
 
 | 渠道 | 模型 | 额度/价格 | 申请处 |
 |---|---|---|---|
 | 智谱（免费档，首位） | CogVideoX-Flash | 免费（无公布上限） | open.bigmodel.cn |
 | Magic Hour（免费档） | LTX 2.5 480p | 注册即送免费额度，无需绑卡 | magichour.ai |
+| Agnes（免费档，第 3 位） | Video 2.5 Flash | 免费 key $0 限时推广，视频 1 次/分钟 | platform.agnes-ai.com |
 | Replicate（付费） | Wan 3.0 | 480p $0.025/秒、720p $0.05/秒、1080p $0.10/秒，需绑支付方式 | replicate.com |
 | fal（付费） | LTX 2.5 | 1080p 约 $0.04–0.06/秒 | fal.ai |
 | SiliconFlow（注册赠金） | Wan 2.2 | 注册赠金 ¥14/$1，约 $0.29/条 | siliconflow.cn |
@@ -87,12 +92,12 @@ Pollinations 真实代理：Flux 免费无需 key（每月上限：免费 20 张
 - **gpt4free（xtekky/gpt4free）**：抓取式免费调用，不可靠且有合规风险，不接。
 - **one-api / new-api（songquanpeng/one-api、Calcium-Ion/new-api）**：只是 API 网关，本身不提供免费额度，仍需自己配各家 key。
 - **Mistral La Plateforme（2026-12-01 核实，已失效，不接）**：旧资料（2026 年 10 月前）称 Experiment/Free 档约 1B tokens/月、全部模型；但官方文档（docs.mistral.ai/admin/billing-usage/usage-limits）明确说 Free mode 不再含 API 用量，调接口返回 402（code 2314），需开通 pay-as-you-go；多家 2026-11-18–11-30 的核查称该变化发生于 2026-11-01–11-05。
-- **Chutes**：免费层说法互相矛盾（多家称 2026-03-15 已取消，个别目录仍称有 2 个社区免费模型），未定论，暂不接。
-- **Together / Fireworks / Nebius**：均只有 $1 一次性赠金，不是持续免费额度，不接。
-- **Kling API**：套餐起价 $700，新用户仅 $1 赠金；网页版每月免费额度不能走 API，不接。
+- **Chutes（2026-12-01 核实，已失效，不接）**：官网定价页 FAQ 明确“目前不提供免费层”，免费层已于 2026-03-15 取消。
+- **Together / Fireworks / Nebius（2026-12-01 核实，不接）**：Together 官方计费文档称无免费试用、首次充值最低 $15；Fireworks 只有 $1 一次性赠金，2026-12-01 真实端点验证：`POST /inference/v1/chat/completions` 用真实模型名返回 404，且官网定价页不提免费额度；Nebius 试用 $1 但开户必须绑卡（用户无卡）。
+- **Hyperbolic（2026-12-01 核实，不接）**：官方文档称免费档账号不能调推理 API，需一次性存 $5 升 Pro；旧端点 `api.hyperbolic.xyz` 已下线（404）。
+- **Novita AI（2026-12-01 核实，不接）**：Ling 3.0/3.1 Flash 在 Novita 官网标价 $0.06/$0.18、$0.30/$0.90 每百万 tokens（2026-11-30 核实，8 月的“限时免费”已结束），不是免费渠道；$0 的 Ling 变体只在 OpenRouter `:free` 里（`inclusionai/ling-3.0-flash:free`），OpenRouter 免费渠道本服务已有。Novita 新账号的 $100 沙箱券是一次性赠金，不算持续免费额度。
+- **GitHub Models（2026-12-01 核实，已下线，已从模型列表移除）**：一家免费额度追踪器称其已于 2026-07-30 下线；真实端点验证：带/不带 token 请求 `models.github.ai/inference/models` 和 `/inference/chat/completions` 都只返回纯文本 `OK`（`Content-Type: text/plain`），不是 JSON API 响应。
 - **Hugging Face Spaces ZeroGPU 视频**（Wan / CogVideoX 官方 Space）：浏览器里免费，但服务端 Gradio API 调用不可靠（Space 休眠、排队、ZeroGPU 可能要求登录），不接。
-- **Agnes AI**：$0 视频为限时推广，文档需 JS 渲染、无法可靠核实，不接。
-- **Cohere**：免费层存在（2026 年 11 月多家来源确认），但 OpenAI 兼容端点本轮未核实，留待下轮。
 - 免费额度清单类项目（仅作调研参考，不提供接口）：`cheahjs/free-llm-api-resources`、`dirk-makerhafen/AgentOne` 的免费层调研文档。
 
 ### DSH Go 是什么（2026-12-01 查证）

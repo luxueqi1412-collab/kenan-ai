@@ -9,17 +9,28 @@
 //    Pollinations（匿名 100 次/天）、Cerebras（Qwen3 235B / GPT-OSS 120B，100万 tokens/天）、
 //    NVIDIA NIM（Nemotron 3 Ultra，40 次/分钟，仅限测试评估）、ChatAnywhere（GPT-4o-mini，
 //    200 次/天，GitHub 开源项目 chatanywhere/GPT_API_free，免费 key 仅限个人非商业）、
-//    GitHub Models（GPT-4o / GPT-4o-mini / DeepSeek-R1 / Llama 3.3 70B，低档 150 次/天、
-//    高档 50 次/天、推理模型 8-15 次/天，只需一个 GitHub PAT，实验用途）、Zhipu GLM（GLM-4.7-Flash 免费，200K 上下文）、
+//    Zhipu GLM（GLM-4.7-Flash 免费，200K 上下文）、
 //    SiliconFlow（Qwen3-32B，注册赠金 ¥14 / $1）、glhf.chat（Llama 3.1 70B / Mixtral 8x7B，
 //    免费不限量）、SambaNova（Llama 3.3 70B / gpt-oss-120b，每模型 20 次/天）、
 //    Cloudflare Workers AI（Llama 3.3 70B / 3.1 8B，每天 10000 Neurons 免费额度）。
+//    第 3 轮（2026-12-01，真端点核实后接入）：Cohere（Command A / A+，试用 key 免费，
+//    1000 次/月、20 次/分钟，仅限评估/开发用途，不能用于生产/商业）、Agnes AI
+//    （agnes-3.0-flash，免费 key $0 限时免费、文本 20 次/分钟；另有免费图片
+//    agnes-image-2.1-flash 和免费视频 agnes-video-2.5-flash）、AI Horde 文本
+//    （匿名免 key，志愿者 GPU 池，社区小模型、排队慢，只做最后兜底）。
 //    免费档只能聊天和生成图片，免费视频每月限 3 条且只走免费渠道（VIDEO_FREE_MONTHLY=0 可关掉）。
 //    Mistral 免费 API 已于 2026-11 初取消（Free mode 不再含 API 访问，调接口返回 402），不接；
-//    Chutes 免费层说法互相矛盾（多家称 2026-03-15 已取消，个别目录仍称有 2 个免费模型），不接；
-//    Together / Fireworks / Nebius 只有 $1 一次性赠金，不接；Kling API 最低 $700 套餐，不接；
+//    Chutes 免费层已于 2026-03-15 取消（官网定价页 FAQ 明确“目前不提供免费层”），不接；
+//    Together 无免费试用（首次充值最低 $15）、Fireworks 只有 $1 一次性赠金且聊天接口返回 404、
+//    Nebius 试用 $1 但开户必须绑卡、Hyperbolic 免费档不能调推理（需一次性存 $5 升 Pro），都不接；
+//    Novita 的 Ling 3.0/3.1 Flash 在 Novita 官网标价 $0.06/$0.18、$0.30/$0.90 每百万 tokens
+//    （2026-11-30 核实，8 月的“限时免费”已结束），不是免费渠道，不接——$0 的 Ling 变体只在
+//    OpenRouter :free 里（inclusionai/ling-3.0-flash:free），OpenRouter 免费渠道本服务已有；
+//    GitHub Models 已于 2026-07-30 下线（2026-12-01 实测：带/不带 token 请求
+//    models.github.ai/inference/models 都只返回纯文本 "OK"，不是 JSON API），已从列表移除；
+//    Kling API 最低 $700 套餐，不接；
 //    HF Spaces ZeroGPU 的 Wan/CogVideoX 浏览器里免费，但服务端 Gradio 调用不可靠（休眠、排队、
-//    需登录），不接；Agnes AI 是限时推广，不接；Cohere 免费层存在但 OpenAI 兼容端点本轮未核实，不接。
+//    需登录），不接。
 //    另有 GitHub 开源免费 API 聚合项目已调研但未接入服务端：Puter（HeyPuter/puter）
 //    的服务端 OpenAI 端点免费账号会返回 402，必须付费订阅；gpt4free（xtekky/gpt4free）
 //    是抓取式、不可靠且有合规风险；详见 README“模型分层”。
@@ -34,7 +45,8 @@
 //  - 视频只接“真能出逼真会动视频”的模型（Wan / LTX / Veo / Kling / Seedance / MiniMax，
 //    带原生动作，带声音的优先），幻灯片、拼帧、图片平移一律不算视频。免费渠道聚合：
 //    智谱 CogVideoX-Flash（免费，免费渠道首位）、Magic Hour（注册即送免费额度，
-//    无需绑卡，LTX 2.5 480p 可走免费档）；付费渠道：SiliconFlow Wan 2.2（注册赠金
+//    无需绑卡，LTX 2.5 480p 可走免费档）、Agnes Video 2.5 Flash（免费 key $0 限时免费，
+//    视频 1 次/分钟）；付费渠道：SiliconFlow Wan 2.2（注册赠金
 //    ¥14/$1，约 $0.29/条）、Replicate、fal、Gemini Veo 3.1、Hugging Face（2026 年秋起
 //    HF 免费额度已取消，必须买额度或开 PRO）。Kling/Pika/Luma/Runway 网页版免费额度和
 //    Google Flow 都是网页版、没有可调 API，不在此列；Pollinations 视频官方文档未公布
@@ -160,28 +172,36 @@ async function fetchWithTimeout(url, opts = {}, ms = 60000) {
 // 每个模型自带 provider（调用哪个接口）+ upstream（上游模型名）+ keyEnv（需要的环境变量）。
 // callLLM 按模型分发；全局 LLM_PROVIDER 只作为 Pollinations 默认路由的兼容保留。
 // 免费档：Groq gpt-oss（1000 次/天）、Gemini 3 Flash（1500 次/天）、OpenRouter :free
-// （50 次/天）、Pollinations（匿名 100 次/天）。Plus 档：2026 年底真正最强的那批，
+// （50 次/天）、Pollinations（匿名 100 次/天）、Cohere 试用（1000 次/月，仅限评估/开发）、
+// Agnes 3.0 Flash（$0 限时免费，20 次/分钟）、AI Horde 文本（匿名免 key，最后兜底）。
+// Plus 档：2026 年底真正最强的那批，
 // 经 OpenRouter / DeepSeek 官方接口调用，需站长配 key 并充值；没配返回 503。
 const MODELS = [
   // ---- 免费：普通模型，只能聊天（图片走 IMAGE_MODELS）----
-  { id: 'groq-gpt-oss-120b', label: 'GPT-OSS 120B（免费）', tier: 'free', provider: 'groq', upstream: 'openai/gpt-oss-120b', keyEnv: 'GROQ_API_KEY', note: 'Groq 免费：1000 次/天' },
-  { id: 'groq-gpt-oss-20b', label: 'GPT-OSS 20B（免费·快速）', tier: 'free', provider: 'groq', upstream: 'openai/gpt-oss-20b', keyEnv: 'GROQ_API_KEY', note: 'Groq 免费：1000 次/天' },
-  { id: 'groq-qwen3-27b', label: 'Qwen3 27B（免费）', tier: 'free', provider: 'groq', upstream: 'qwen/qwen3.8-27b', keyEnv: 'GROQ_API_KEY', note: 'Groq 免费：1000 次/天' },
-  { id: 'gemini-3-flash', label: 'Gemini 3 Flash（免费）', tier: 'free', provider: 'gemini', upstream: 'gemini-3-flash', keyEnv: 'GEMINI_API_KEY', note: 'Gemini 免费：1500 次/天' },
-  { id: 'openrouter-gemma4-free', label: 'Gemma 4 31B（免费）', tier: 'free', provider: 'openrouter', upstream: 'google/gemma-4-31b-it:free', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 免费：50 次/天' },
-  { id: 'openrouter-nemotron-free', label: 'Nemotron 3 Super（免费）', tier: 'free', provider: 'openrouter', upstream: 'nvidia/nemotron-3-super:free', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 免费：50 次/天' },
-  { id: 'cerebras-qwen3-235b', label: 'Qwen3 235B（免费·最强免费）', tier: 'free', provider: 'cerebras', upstream: 'qwen-3-235b-a22b-instruct-2507', keyEnv: 'CEREBRAS_API_KEY', note: 'Cerebras 免费：100万 tokens/天' },
-  { id: 'cerebras-gpt-oss-120b', label: 'GPT-OSS 120B（免费·极速）', tier: 'free', provider: 'cerebras', upstream: 'gpt-oss-120b', keyEnv: 'CEREBRAS_API_KEY', note: 'Cerebras 免费：100万 tokens/天，约3000 tokens/秒' },
-  { id: 'nvidia-nemotron-3-ultra', label: 'Nemotron 3 Ultra（免费）', tier: 'free', provider: 'nvidia', upstream: 'nvidia/nemotron-3-ultra', keyEnv: 'NVIDIA_API_KEY', note: 'NVIDIA NIM 免费：40 次/分钟（仅限测试评估）' },
-  { id: 'chatanywhere-gpt-4o-mini', label: 'GPT-4o-mini（免费）', tier: 'free', provider: 'chatanywhere', upstream: 'gpt-4o-mini', keyEnv: 'CHATANYWHERE_API_KEY', note: 'ChatAnywhere 免费：200 次/天（仅限个人非商业）' },
-  { id: 'pollinations-openai', label: 'Pollinations（免费）', tier: 'free', provider: 'openai-compatible', upstream: process.env.OPENAI_MODEL || 'openai', keyEnv: 'OPENAI_API_KEY', note: 'Pollinations：匿名 100 次/天' },
-  // ---- 第 2 轮（2026-12-01，GitHub 深挖）：GitHub Models、Zhipu、SiliconFlow、glhf、SambaNova、Cloudflare、OpenRouter 自动路由 ----
+  { id: 'groq-gpt-oss-120b', label: 'Groq · GPT-OSS 120B（免费）', tier: 'free', provider: 'groq', upstream: 'openai/gpt-oss-120b', keyEnv: 'GROQ_API_KEY', note: 'Groq 免费：1000 次/天' },
+  { id: 'groq-gpt-oss-20b', label: 'Groq · GPT-OSS 20B（免费·快速）', tier: 'free', provider: 'groq', upstream: 'openai/gpt-oss-20b', keyEnv: 'GROQ_API_KEY', note: 'Groq 免费：1000 次/天' },
+  { id: 'groq-qwen3-27b', label: 'Groq · Qwen3 27B（免费）', tier: 'free', provider: 'groq', upstream: 'qwen/qwen3.8-27b', keyEnv: 'GROQ_API_KEY', note: 'Groq 免费：1000 次/天' },
+  { id: 'gemini-3-flash', label: 'Google · Gemini 3 Flash（免费）', tier: 'free', provider: 'gemini', upstream: 'gemini-3-flash', keyEnv: 'GEMINI_API_KEY', note: 'Gemini 免费：1500 次/天' },
+  { id: 'openrouter-gemma4-free', label: 'OpenRouter · Gemma 4 31B（免费）', tier: 'free', provider: 'openrouter', upstream: 'google/gemma-4-31b-it:free', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 免费：50 次/天' },
+  { id: 'openrouter-nemotron-free', label: 'OpenRouter · Nemotron 3 Super（免费）', tier: 'free', provider: 'openrouter', upstream: 'nvidia/nemotron-3-super:free', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 免费：50 次/天' },
+  { id: 'cerebras-qwen3-235b', label: 'Cerebras · Qwen3 235B（免费·最强免费）', tier: 'free', provider: 'cerebras', upstream: 'qwen-3-235b-a22b-instruct-2507', keyEnv: 'CEREBRAS_API_KEY', note: 'Cerebras 免费：100万 tokens/天' },
+  { id: 'cerebras-gpt-oss-120b', label: 'Cerebras · GPT-OSS 120B（免费·极速）', tier: 'free', provider: 'cerebras', upstream: 'gpt-oss-120b', keyEnv: 'CEREBRAS_API_KEY', note: 'Cerebras 免费：100万 tokens/天，约3000 tokens/秒' },
+  { id: 'nvidia-nemotron-3-ultra', label: 'NVIDIA · Nemotron 3 Ultra（免费）', tier: 'free', provider: 'nvidia', upstream: 'nvidia/nemotron-3-ultra', keyEnv: 'NVIDIA_API_KEY', note: 'NVIDIA NIM 免费：40 次/分钟（仅限测试评估）' },
+  { id: 'chatanywhere-gpt-4o-mini', label: 'ChatAnywhere · GPT-4o-mini（免费）', tier: 'free', provider: 'chatanywhere', upstream: 'gpt-4o-mini', keyEnv: 'CHATANYWHERE_API_KEY', note: 'ChatAnywhere 免费：200 次/天（仅限个人非商业）' },
+  { id: 'pollinations-openai', label: 'Pollinations · GPT-OSS 120B（免费）', tier: 'free', provider: 'openai-compatible', upstream: process.env.OPENAI_MODEL || 'openai', keyEnv: 'OPENAI_API_KEY', note: 'Pollinations：匿名 100 次/天' },
+  // ---- 第 2 轮（2026-12-01，GitHub 深挖）：Zhipu、SiliconFlow、glhf、SambaNova、Cloudflare、OpenRouter 自动路由 ----
   // OVHcloud 免 key 渠道同日线上实测不可用，已移除（见下文 OVH 注释）。
-  // GitHub Models：GitHub 自己的免费推理（models.github.ai），一个带 models:read 的 PAT 即可，无需绑卡/付费 Copilot；实验用途。
-  { id: 'github-gpt-4o', label: 'GitHub Models · GPT-4o（免费）', tier: 'free', provider: 'github', upstream: 'openai/gpt-4o', keyEnv: 'GITHUB_TOKEN', note: 'GitHub Models 免费：高档 50 次/天' },
-  { id: 'github-gpt-4o-mini', label: 'GitHub Models · GPT-4o mini（免费）', tier: 'free', provider: 'github', upstream: 'openai/gpt-4o-mini', keyEnv: 'GITHUB_TOKEN', note: 'GitHub Models 免费：低档 150 次/天' },
-  { id: 'github-deepseek-r1', label: 'GitHub Models · DeepSeek-R1 推理（免费）', tier: 'free', provider: 'github', upstream: 'deepseek/DeepSeek-R1', keyEnv: 'GITHUB_TOKEN', note: 'GitHub Models 免费：推理模型 8-15 次/天' },
-  { id: 'github-llama-3.3-70b', label: 'GitHub Models · Llama 3.3 70B（免费）', tier: 'free', provider: 'github', upstream: 'meta/Llama-3.3-70B-Instruct', keyEnv: 'GITHUB_TOKEN', note: 'GitHub Models 免费：高档 50 次/天' },
+  // GitHub Models 已于 2026-07-30 下线，已从列表移除：2026-12-01 实测带/不带 token 请求
+  // models.github.ai/inference/models 都只返回纯文本 "OK"（不是 JSON API 响应）。
+  // ---- 第 3 轮（2026-12-01，真端点核实后接入）----
+  // Cohere：注册即自动发试用 key，免费，1000 次/月、20 次/分钟；仅限评估/开发用途，
+  // 不能用于生产/商业。OpenAI 兼容端点实测：未带 key 调 /compatibility/v1/chat/completions 返回 401。
+  { id: 'cohere-command-a', label: 'Cohere · Command A（免费）', tier: 'free', provider: 'cohere', upstream: 'command-a-03-2025', keyEnv: 'COHERE_API_KEY', note: 'Cohere 试用：1000 次/月（仅限评估/开发）' },
+  { id: 'cohere-command-a-plus', label: 'Cohere · Command A+（免费）', tier: 'free', provider: 'cohere', upstream: 'command-a-plus-05-2026', keyEnv: 'COHERE_API_KEY', note: 'Cohere 试用：1000 次/月（仅限评估/开发）' },
+  // Agnes AI：新加坡厂商，platform.agnes-ai.com 注册领免费 key，无需绑卡；agnes-3.0-flash
+  // 标价 $0.05/$0.15 每百万 tokens、当前免费期 $0（限时推广，可能结束），文本 20 次/分钟。
+  // OpenAI 兼容端点实测：未带 key 调 /v1/chat/completions 返回 401 JSON（Token not provided）。
+  { id: 'agnes-3.0-flash', label: 'Agnes · 3.0 Flash（免费·限时）', tier: 'free', provider: 'agnes', upstream: 'agnes-3.0-flash', keyEnv: 'AGNES_API_KEY', note: 'Agnes 免费：$0 限时，20 次/分钟' },
   // OVHcloud AI Endpoints（2026-12-01 线上实测已下线，已从列表移除）：
 //    ① 带占位符 Authorization: Bearer anonymous → 403 "Forbidden: authentication failed"；
 //    ② 不带 Authorization 头时匿名确实能进（GET /v1/models 返回 200），但聊天接口在共享出口 IP 下
@@ -205,17 +225,39 @@ const MODELS = [
   { id: 'cloudflare-llama-3.1-8b', label: 'Cloudflare · Llama 3.1 8B（免费·轻量）', tier: 'free', provider: 'cloudflare', upstream: '@cf/meta/llama-3.1-8b-instruct-fp8-fast', keyEnv: 'CLOUDFLARE_API_TOKEN', note: 'Cloudflare 免费：10000 Neurons/天' },
   // OpenRouter 自动路由：openrouter/free 让 OpenRouter 在所有免费模型里自动选一个可用的。
   { id: 'openrouter-free-auto', label: 'OpenRouter · 免费自动路由（免费）', tier: 'free', provider: 'openrouter', upstream: 'openrouter/free', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 免费：自动路由' },
+  // AI Horde 文本：真正免费、无需 key（匿名 apikey "0000000000"），志愿者 GPU 池；异步提交+轮询。
+  // 2026-12-01 真实端点验证：匿名提交返回 202 + 任务 id，1 分钟内完成并返回生成文本。
+  // 社区小模型、质量一般、排队可能很慢，放免费档最后，只做无 key 时的最后兜底。
+  { id: 'horde-text', label: 'AI Horde · 匿名文本（免 key·慢）', tier: 'free', provider: 'horde-text', upstream: '', keyEnv: null, note: 'AI Horde 免费：免 key，社区模型，最后兜底' },
   // ---- Plus：真正最强的模型（要 key + 付费额度）----
-  { id: 'fable-5.2', label: 'Fable 5.2（Plus·最强）', tier: 'plus', provider: 'openrouter', upstream: 'anthropic/claude-fable-5.2', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 付费；DRACO 最强单模型' },
-  { id: 'gpt-5.5', label: 'GPT-5.5（Plus·最强）', tier: 'plus', provider: 'openrouter', upstream: 'openai/gpt-5.5', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 付费' },
-  { id: 'opus-4.8', label: 'Opus 4.8（Plus·最强）', tier: 'plus', provider: 'openrouter', upstream: 'anthropic/claude-opus-4.8', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 付费' },
-  { id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro（Plus·最强）', tier: 'plus', provider: 'openrouter', upstream: 'google/gemini-3.1-pro-preview', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 付费' },
-  { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro（Plus）', tier: 'plus', provider: 'deepseek', upstream: 'deepseek-v4-pro', keyEnv: 'DEEPSEEK_API_KEY', note: 'DeepSeek 付费' },
-  { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol（Plus）', tier: 'plus', provider: 'openrouter', upstream: 'openai/gpt-6.1-sol', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 付费' },
-  { id: 'fusion', label: 'Fusion 多模型融合（Plus·超强）', tier: 'plus', provider: 'openrouter', upstream: 'openrouter/fusion', keyEnv: 'OPENROUTER_API_KEY', note: '多模型并行+评审合成，超过所有单模型' },
+  { id: 'fable-5.2', label: 'OpenRouter · Fable 5.2（Plus·最强）', tier: 'plus', provider: 'openrouter', upstream: 'anthropic/claude-fable-5.2', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 付费；DRACO 最强单模型' },
+  { id: 'gpt-5.5', label: 'OpenRouter · GPT-5.5（Plus·最强）', tier: 'plus', provider: 'openrouter', upstream: 'openai/gpt-5.5', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 付费' },
+  { id: 'opus-4.8', label: 'OpenRouter · Opus 4.8（Plus·最强）', tier: 'plus', provider: 'openrouter', upstream: 'anthropic/claude-opus-4.8', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 付费' },
+  { id: 'gemini-3.1-pro', label: 'OpenRouter · Gemini 3.1 Pro（Plus·最强）', tier: 'plus', provider: 'openrouter', upstream: 'google/gemini-3.1-pro-preview', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 付费' },
+  { id: 'deepseek-v4-pro', label: 'DeepSeek · DeepSeek V4 Pro（Plus）', tier: 'plus', provider: 'deepseek', upstream: 'deepseek-v4-pro', keyEnv: 'DEEPSEEK_API_KEY', note: 'DeepSeek 付费' },
+  { id: 'gpt-6.1-sol', label: 'OpenRouter · GPT-6.1 Sol（Plus）', tier: 'plus', provider: 'openrouter', upstream: 'openai/gpt-6.1-sol', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 付费' },
+  { id: 'fusion', label: 'OpenRouter · Fusion 多模型融合（Plus·超强）', tier: 'plus', provider: 'openrouter', upstream: 'openrouter/fusion', keyEnv: 'OPENROUTER_API_KEY', note: '多模型并行+评审合成，超过所有单模型' },
   // ---- 豆包高级 ----
-  { id: 'doubao-2.1-pro', label: '豆包 2.1 Pro（豆包高级）', tier: 'doubao', provider: 'openai-compatible', upstream: 'doubao-2.1-pro', keyEnv: 'OPENAI_API_KEY', note: '需豆包接口提供该模型' },
+  { id: 'doubao-2.1-pro', label: '豆包 · 2.1 Pro（豆包高级）', tier: 'doubao', provider: 'openai-compatible', upstream: 'doubao-2.1-pro', keyEnv: 'OPENAI_API_KEY', note: '需豆包接口提供该模型' },
 ];
+
+// 默认模型：Pollinations（OPENAI_API_KEY，Railway 上已配、线上已验证能聊天）。
+// 之前默认是 MODELS[0]（Groq GPT-OSS 120B），Railway 没配 GROQ_API_KEY 时新用户
+// 一打开就发不出消息（503 缺少 GROQ_API_KEY），所以默认必须走已配置的渠道。
+const DEFAULT_MODEL_ID = 'pollinations-openai';
+const DEFAULT_MODEL = MODELS.find(m => m.id === DEFAULT_MODEL_ID) || MODELS[0];
+// 菜单显示用短名：去掉括号里的后缀（与前端 shortModelLabel 保持一致）。
+function shortModelLabel(label) {
+  return String(label || '').replace(/（.*）/g, '').replace(/\(.*\)/g, '').trim();
+}
+// 兜底：从已配置的免费模型里挑一个代答，Pollinations 优先（已配 key、线上可通），
+// 再按 MODELS 顺序；AI Horde 文本免 key、排在免费档最后，所以只有全部 key 渠道都没配时
+// 才会落到它——无 key 的部署也能聊天（慢），而不是直接 503。
+// 只返回免费档模型，任何套餐的用户兜底都不会越档。
+function pickFallbackChatModel() {
+  const cands = MODELS.filter(m => m.tier === 'free' && !chatKeyMissing(m));
+  return cands.find(m => m.id === DEFAULT_MODEL_ID) || cands[0] || null;
+}
 
 // ---- 图片模型：免费 Flux（Pollinations 免 key 可用）；Plus 走 Seedream / Nano Banana（需付费余额）----
 const IMAGE_MODELS = [
@@ -224,13 +266,16 @@ const IMAGE_MODELS = [
   { id: 'cf-flux', label: 'Cloudflare · FLUX.1-schnell（免费）', tier: 'free', provider: 'cloudflare', upstream: '@cf/black-forest-labs/flux-1-schnell', keyEnv: 'CLOUDFLARE_API_TOKEN', note: 'Cloudflare 免费：约 57 张/天' },
   { id: 'horde-sd', label: 'AI Horde · Stable Diffusion（免 key）', tier: 'free', provider: 'horde', upstream: 'stable_diffusion', keyEnv: null, note: 'AI Horde 免费：志愿者 GPU 池，免 key，慢（约 1-3 分钟）' },
   { id: 'cogview-3-flash', label: '智谱 · CogView-3-Flash（免费）', tier: 'free', provider: 'zhipu', upstream: 'cogview-3-flash', keyEnv: 'ZHIPU_API_KEY', note: 'Zhipu 免费图片' },
+  // 第 3 轮新增：Agnes Image 2.1 Flash（免费 key $0 限时，图片 1K 约 20 次/分钟）。
+  { id: 'agnes-image', label: 'Agnes · Image 2.1 Flash（免费·限时）', tier: 'free', provider: 'agnes', upstream: 'agnes-image-2.1-flash', keyEnv: 'AGNES_API_KEY', note: 'Agnes 免费：图片 $0 限时，1K 约 20 次/分钟' },
   { id: 'seedream', label: 'Seedream（Plus）', tier: 'plus', provider: 'pollinations', upstream: 'seedream', keyEnv: 'POLLINATIONS_API_KEY', note: '需 Pollinations 付费余额' },
   { id: 'nanobanana', label: 'Nano Banana（Plus）', tier: 'plus', provider: 'pollinations', upstream: 'nanobanana', keyEnv: 'POLLINATIONS_API_KEY', note: '需 Pollinations 付费余额' },
 ];
 
 // ---- 视频渠道：只接“真能出逼真会动视频”的模型（Wan / LTX / Veo / Kling / Seedance / MiniMax，
 // 带原生动作，带声音的优先）。幻灯片、拼帧、图片平移一律不算视频，不接。
-// 免费渠道（免绑卡）：智谱 CogVideoX-Flash（免费，首位）、Magic Hour 注册即送免费额度（LTX 2.5 480p 可走免费档）。
+// 免费渠道（免绑卡）：智谱 CogVideoX-Flash（免费，首位）、Magic Hour 注册即送免费额度（LTX 2.5 480p 可走免费档）、
+// Agnes Video 2.5 Flash（免费 key $0 限时，视频 1 次/分钟）。
 // 付费渠道：SiliconFlow Wan 2.2（注册赠金 ¥14/$1）、Replicate、fal、Gemini Veo 3.1、Hugging Face（2026 年秋起 HF 免费额度已取消，
 // 免费账号调用返回 402，必须买额度或开 PRO）。
 // 明确不在此列的：Kling/Pika/Luma/Runway 网页版免费额度、Google Flow——都是网页版，没有可调 API；
@@ -238,6 +283,10 @@ const IMAGE_MODELS = [
 const VIDEO_CHANNELS = [
   { id: 'zhipu-cogvideox', label: '智谱 · CogVideoX-Flash（免费）', provider: 'zhipu', model: process.env.VIDEO_ZHIPU_MODEL || 'cogvideox-flash', tier: 'free', keyEnv: 'ZHIPU_API_KEY', free: true },
   { id: 'magichour-ltx', label: 'Magic Hour · LTX 2.5（免费额度）', provider: 'magichour', model: process.env.VIDEO_MAGICHOUR_MODEL || 'ltx-2.5', tier: 'free', keyEnv: 'MAGIC_HOUR_API_KEY', free: true },
+  // 第 3 轮新增：Agnes Video 2.5 Flash（免费 key $0 限时推广，视频 1 次/分钟；与上方 AGNES_API_KEY 共用）。
+  // 模型 ID 以 2026-11 多家来源为准（agnes-video-2.5-flash 为免费款；官方文档库 2026-07 版只列了旧款 agnes-video-v2.0，
+  // 可用 VIDEO_AGNES_MODEL 环境变量覆盖）。
+  { id: 'agnes-video', label: 'Agnes · Video 2.5 Flash（免费·限时）', provider: 'agnes', model: process.env.VIDEO_AGNES_MODEL || 'agnes-video-2.5-flash', tier: 'free', keyEnv: 'AGNES_API_KEY', free: true },
   { id: 'replicate-wan', label: 'Replicate · Wan 3.0（付费）', provider: 'replicate', model: process.env.VIDEO_REPLICATE_MODEL || 'wan-video/wan-2.2-t2v-fast', tier: 'plus', keyEnv: 'REPLICATE_API_TOKEN', free: false },
   { id: 'fal-ltx', label: 'fal · LTX 2.5（付费）', provider: 'fal', model: process.env.VIDEO_FAL_MODEL || 'fal-ai/ltx-video', tier: 'plus', keyEnv: 'FAL_KEY', free: false },
   { id: 'siliconflow-wan', label: 'SiliconFlow · Wan 2.2（注册赠金）', provider: 'siliconflow', model: process.env.VIDEO_SILICONFLOW_MODEL || 'Wan-AI/Wan2.2-T2V-A14B', tier: 'plus', keyEnv: 'SILICONFLOW_API_KEY', free: false },
@@ -306,6 +355,33 @@ async function callLLM(model, messages, thinking) {
     if (!r.ok) return { status: r.status, error: 'UPSTREAM_ERROR', message: j?.error?.message || `上游返回 ${r.status}` };
     return { status: 200, text: j.choices?.[0]?.message?.content || '', thinking: '' };
   }
+  if (provider === 'horde-text') {
+    // AI Horde 文本：真正免费、无需 key（匿名 apikey "0000000000" 必须放 header，
+    // 放 body 会 400）；志愿者 GPU 池，异步：POST /api/v2/generate/text/async → 202 { id }，
+    // 轮询 GET /api/v2/generate/text/status/{id} 直到 done。
+    // 2026-12-01 真实端点验证：匿名提交 202，1 分钟内完成并返回生成文本。
+    // 社区小模型、质量一般、排队可能很慢，只做最后兜底；超时返回 502，不假装成功。
+    const base = (process.env.HORDE_BASE_URL || 'https://aihorde.net').replace(/\/$/, '');
+    const prompt = body.map(m => (m.role === 'user' ? '用户：' : m.role === 'assistant' ? '助手：' : '') + m.content).join('\n');
+    const { r, j } = await postJson(`${base}/api/v2/generate/text/async`, { apikey: '0000000000' }, { prompt: prompt.slice(0, 4000), params: { max_length: 512, temperature: 0.7, top_p: 0.9 }, models: [] }, 30000);
+    if (!r.ok) return { status: r.status, error: 'UPSTREAM_ERROR', message: j?.message || `AI Horde 返回 ${r.status}` };
+    const id = j.id;
+    if (!id) return { status: 502, error: 'UPSTREAM_ERROR', message: 'AI Horde 未返回任务 id' };
+    const deadline = Date.now() + Number(process.env.HORDE_TEXT_TIMEOUT_MS || 75000);
+    for (;;) {
+      await sleep(5000);
+      const rr = await fetchWithTimeout(`${base}/api/v2/generate/text/status/${id}`, {}, 30000);
+      const jj = await rr.json().catch(() => ({}));
+      if (!rr.ok) return { status: rr.status, error: 'UPSTREAM_ERROR', message: `AI Horde 查询返回 ${rr.status}` };
+      if (jj.faulted) return { status: 502, error: 'UPSTREAM_ERROR', message: 'AI Horde 文本生成失败。' };
+      if (jj.done) {
+        const text = jj.generations?.[0]?.text || '';
+        if (!text) return { status: 502, error: 'UPSTREAM_ERROR', message: 'AI Horde 未返回文本。' };
+        return { status: 200, text, thinking: '' };
+      }
+      if (Date.now() > deadline) return { status: 502, error: 'UPSTREAM_ERROR', message: 'AI Horde 文本生成排队超时（志愿者 GPU 繁忙），请稍后再试。' };
+    }
+  }
   // 通用 OpenAI 兼容渠道（Cerebras / NVIDIA NIM / ChatAnywhere 等开源免费 API 聚合项目），
   // 各自用自己的 base URL + keyEnv；没配 key 同样走 503 NOT_CONFIGURED。
   // 注意：免 key 渠道（keyEnv 为 null）不要发 Authorization 头——OVHcloud 实测：带占位符
@@ -326,7 +402,13 @@ async function callLLM(model, messages, thinking) {
 //  - NVIDIA NIM：build.nvidia.com 免费 key，无需绑卡，40 次/分钟，仅限测试评估；
 //  - ChatAnywhere：GitHub 开源项目 chatanywhere/GPT_API_free，绑定 GitHub 领免费 key，
 //    200 次/天，免费 key 仅限个人非商业用途，公开对外服务请勿使用；
-//  - GitHub Models：models.github.ai，一个带 models:read 的 PAT 即可，无需绑卡/付费 Copilot；
+//  - GitHub Models：已于 2026-07-30 下线（2026-12-01 实测端点只返回纯文本 "OK"），已移除。
+//  - Cohere：注册即自动发试用 key，免费，1000 次/月、20 次/分钟，仅限评估/开发用途；
+//    OpenAI 兼容端点 https://api.cohere.com/compatibility/v1（未带 key 探针返回 401，端点存活）。
+//  - Agnes AI：platform.agnes-ai.com 注册领免费 key，无需绑卡；agnes-3.0-flash 当前 $0 限时免费，
+//    文本 20 次/分钟；OpenAI 兼容端点 https://apihub.agnes-ai.com/v1（未带 key 探针返回 401 JSON）。
+//  - Novita 不在此列：Ling 3.0/3.1 Flash 在 Novita 官网标价 $0.06/$0.18、$0.30/$0.90 每百万 tokens
+//    （2026-11-30 核实），不是免费；$0 的 Ling 变体只在 OpenRouter :free 里，本服务已有 OpenRouter 免费渠道。
 //  - OVHcloud AI Endpoints：2026-12-01 线上实测已下线，不在此列。带占位符 Bearer 返回 403；
 //    不带头时匿名能进，但聊天接口在共享出口 IP 下持续 429（2 次/分钟/IP/模型）；有 key 的档
 //    要 Public Cloud 项目 + 绑支付方式、按量计费。已从模型列表移除，零 key 兜底只走 Pollinations。
@@ -342,7 +424,8 @@ const OPENAI_COMPAT_PROVIDERS = {
   cerebras: { baseEnv: 'CEREBRAS_BASE_URL', base: 'https://api.cerebras.ai/v1', keyEnv: 'CEREBRAS_API_KEY', label: 'Cerebras' },
   nvidia: { baseEnv: 'NVIDIA_BASE_URL', base: 'https://integrate.api.nvidia.com/v1', keyEnv: 'NVIDIA_API_KEY', label: 'NVIDIA NIM' },
   chatanywhere: { baseEnv: 'CHATANYWHERE_BASE_URL', base: 'https://api.chatanywhere.tech/v1', keyEnv: 'CHATANYWHERE_API_KEY', label: 'ChatAnywhere' },
-  github: { baseEnv: 'GITHUB_BASE_URL', base: 'https://models.github.ai/inference', keyEnv: 'GITHUB_TOKEN', label: 'GitHub Models' },
+  cohere: { baseEnv: 'COHERE_BASE_URL', base: 'https://api.cohere.com/compatibility/v1', keyEnv: 'COHERE_API_KEY', label: 'Cohere' },
+  agnes: { baseEnv: 'AGNES_BASE_URL', base: 'https://apihub.agnes-ai.com/v1', keyEnv: 'AGNES_API_KEY', label: 'Agnes' },
   zhipu: { baseEnv: 'ZHIPU_BASE_URL', base: 'https://open.bigmodel.cn/api/paas/v4', keyEnv: 'ZHIPU_API_KEY', label: 'Zhipu' },
   siliconflow: { baseEnv: 'SILICONFLOW_BASE_URL', base: 'https://api.siliconflow.cn/v1', keyEnv: 'SILICONFLOW_API_KEY', label: 'SiliconFlow' },
   glhf: { baseEnv: 'GLHF_BASE_URL', base: 'https://glhf.chat/api/openai/v1', keyEnv: 'GLHF_API_KEY', label: 'glhf' },
@@ -384,6 +467,29 @@ async function callVideoChannel(ch, prompt, seconds, jobId) {
         return url;
       }
       if (['failed', 'error', 'cancelled'].includes(st)) throw new Error('Magic Hour 生成失败：' + (jj.error || jj.message || st));
+      return undefined; // 还在排队/生成，继续轮询
+    });
+  }
+  if (ch.provider === 'agnes') {
+    // Agnes 视频：POST /v1/videos → { video_id }，轮询 GET /agnesapi?video_id=...。
+    // 免费 Flash 视频 agnes-video-2.5-flash $0（限时推广），免费 key 视频 1 次/分钟。
+    // 注意提交在 /v1 下、查询在根路径 /agnesapi，base 是 /v1 形式的网关地址时要先去掉尾部 /v1。
+    const root = (process.env.AGNES_BASE_URL || 'https://apihub.agnes-ai.com/v1').replace(/\/$/, '').replace(/\/v1$/, '');
+    const { r, j } = await postJson(`${root}/v1/videos`, { Authorization: `Bearer ${key}` }, { model: ch.model, prompt, height: 720, width: 1280, num_frames: 121, frame_rate: 24 });
+    if (!r.ok) throw new Error(`Agnes 视频返回 ${r.status}：${j?.error?.message || j?.message || ''}`.slice(0, 200));
+    const vid = j.video_id || j.id;
+    if (!vid) throw new Error('Agnes 视频未返回 video_id');
+    return pollUntil(deadline, pollMs, async () => {
+      const rr = await fetchWithTimeout(`${root}/agnesapi?video_id=${encodeURIComponent(vid)}`, { headers: { Authorization: `Bearer ${key}` } }, 30000);
+      const jj = await rr.json().catch(() => ({}));
+      if (!rr.ok) throw new Error(`Agnes 视频查询返回 ${rr.status}`);
+      const st = String(jj.status || '').toLowerCase();
+      if (['succeeded', 'success', 'completed', 'done'].includes(st)) {
+        const url = jj.video_url || jj.url || jj.data?.video_url || jj.result?.video_url;
+        if (!url) throw new Error('Agnes 视频任务完成但未返回视频地址');
+        return url;
+      }
+      if (['failed', 'error', 'cancelled'].includes(st)) throw new Error('Agnes 视频生成失败：' + (jj.error || jj.message || st));
       return undefined; // 还在排队/生成，继续轮询
     });
   }
@@ -610,6 +716,24 @@ async function callImageModel(im, prompt) {
     if (buf.length < 1000) throw new Error('图片服务返回的内容不是有效图片。');
     return `data:image/jpeg;base64,${buf.toString('base64')}`;
   }
+  if (im.provider === 'agnes') {
+    // Agnes 图片：POST /v1/images/generations（标准 OpenAI images 接口），同步返回 data[0].url 或 b64_json。
+    // agnes-image-2.1-flash 免费 key $0 限时，1K 约 20 次/分钟。
+    const key = process.env.AGNES_API_KEY;
+    if (!key) throw new Error('NOT_CONFIGURED:该图片模型未配置：缺少 AGNES_API_KEY（见 .env.example）。');
+    const base = (process.env.AGNES_BASE_URL || 'https://apihub.agnes-ai.com/v1').replace(/\/$/, '');
+    const { r, j } = await postJson(`${base}/images/generations`, { Authorization: `Bearer ${key}` }, { model: im.upstream, prompt, size: '1024x1024' }, 120000);
+    if (!r.ok) throw new Error(`图片服务返回 ${r.status}：${j?.error?.message || ''}`.slice(0, 200));
+    const b64 = j.data?.[0]?.b64_json;
+    if (b64 && b64.length >= 1000) return `data:image/png;base64,${b64}`;
+    const url = j.data?.[0]?.url;
+    if (!url) throw new Error('Agnes 图片未返回图片地址。');
+    const ir = await fetchWithTimeout(url, {}, 60000);
+    if (!ir.ok) throw new Error(`Agnes 图片下载失败：${ir.status}`);
+    const buf = Buffer.from(await ir.arrayBuffer());
+    if (buf.length < 1000) throw new Error('图片服务返回的内容不是有效图片。');
+    return `data:image/jpeg;base64,${buf.toString('base64')}`;
+  }
   throw new Error('未知图片渠道：' + im.provider);
 }
 
@@ -642,7 +766,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   try {
-    if (req.method === 'GET' && p === '/api/health') return json(res, 200, { ok: true, name: '柯南AI 公开版', llm_provider: process.env.LLM_PROVIDER || null, llm_configured: !!(process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY || process.env.DEEPSEEK_API_KEY || process.env.CEREBRAS_API_KEY || process.env.NVIDIA_API_KEY || process.env.CHATANYWHERE_API_KEY || process.env.GITHUB_TOKEN || process.env.ZHIPU_API_KEY || process.env.SILICONFLOW_API_KEY || process.env.GLHF_API_KEY || process.env.SAMBANOVA_API_KEY || process.env.CLOUDFLARE_API_TOKEN), image_configured: true, video_configured: VIDEO_CHANNELS.some(ch => !!process.env[ch.keyEnv]), video_channels: VIDEO_CHANNELS.map(ch => ({ id: ch.id, label: ch.label, tier: ch.tier, free: ch.free, configured: !!process.env[ch.keyEnv] })), image_models: IMAGE_MODELS.map(m => ({ id: m.id, label: m.label, tier: m.tier, configured: m.id === 'flux' || m.id === 'horde-sd' ? true : m.provider === 'cloudflare' ? !!(process.env.CLOUDFLARE_API_TOKEN && process.env.CLOUDFLARE_ACCOUNT_ID) : m.provider === 'zhipu' ? !!process.env.ZHIPU_API_KEY : !!process.env.POLLINATIONS_API_KEY })), oauth_configured: { wechat: !!process.env.WECHAT_APPID, qq: !!process.env.QQ_APPID, google: !!process.env.GOOGLE_CLIENT_ID }, sms_configured: !!(process.env.ALIYUN_ACCESS_KEY_ID || process.env.TENCENT_SMS_SECRET_ID) });
+    if (req.method === 'GET' && p === '/api/health') return json(res, 200, { ok: true, name: '柯南AI 公开版', llm_provider: process.env.LLM_PROVIDER || null, llm_configured: !!(process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY || process.env.DEEPSEEK_API_KEY || process.env.CEREBRAS_API_KEY || process.env.NVIDIA_API_KEY || process.env.CHATANYWHERE_API_KEY || process.env.COHERE_API_KEY || process.env.AGNES_API_KEY || process.env.ZHIPU_API_KEY || process.env.SILICONFLOW_API_KEY || process.env.GLHF_API_KEY || process.env.SAMBANOVA_API_KEY || process.env.CLOUDFLARE_API_TOKEN), image_configured: true, video_configured: VIDEO_CHANNELS.some(ch => !!process.env[ch.keyEnv]), video_channels: VIDEO_CHANNELS.map(ch => ({ id: ch.id, label: ch.label, tier: ch.tier, free: ch.free, configured: !!process.env[ch.keyEnv] })), image_models: IMAGE_MODELS.map(m => ({ id: m.id, label: m.label, tier: m.tier, configured: m.id === 'flux' || m.id === 'horde-sd' ? true : m.provider === 'cloudflare' ? !!(process.env.CLOUDFLARE_API_TOKEN && process.env.CLOUDFLARE_ACCOUNT_ID) : m.provider === 'zhipu' ? !!process.env.ZHIPU_API_KEY : m.provider === 'agnes' ? !!process.env.AGNES_API_KEY : !!process.env.POLLINATIONS_API_KEY })), oauth_configured: { wechat: !!process.env.WECHAT_APPID, qq: !!process.env.QQ_APPID, google: !!process.env.GOOGLE_CLIENT_ID }, sms_configured: !!(process.env.ALIYUN_ACCESS_KEY_ID || process.env.TENCENT_SMS_SECRET_ID) });
     if (req.method === 'GET' && p === '/api/models') return json(res, 200, { models: MODELS, imageModels: IMAGE_MODELS, videoChannels: VIDEO_CHANNELS.map(ch => ({ id: ch.id, label: ch.label, tier: ch.tier, free: ch.free, configured: !!process.env[ch.keyEnv] })) });
 
     // ---- 注册 / 登录（邮箱+密码；第一位注册用户 = 站长）----
@@ -725,15 +849,23 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && p === '/api/chat') {
       const b = await readBody(req);
-      const model = MODELS.find(m => m.id === b.model) || MODELS[0];
+      const model = MODELS.find(m => m.id === b.model) || DEFAULT_MODEL;
       const tierRank = { free: 0, plus: 1, doubao: 2 }, planRank = { free: 0, plus: 1, doubao: 2 };
       if (tierRank[model.tier] > planRank[me.plan]) return json(res, 403, { error: '该模型需要升级：免费账号请升级 Plus / 豆包高级后再用。' });
       // 临时聊天（temp=true）：不建会话、不写库、不计用量；多轮上下文由客户端随请求带来（history），服务端只做校验和截断。
       const isTemp = b.temp === true;
       if (!isTemp && usageCount(me.id) >= monthlyLimit(me.plan)) return json(res, 429, { error: '本月额度已用完，请升级或等下月重置。' });
-      // 没配该模型对应的密钥时先返回，不建空对话、不写用户消息
-      const _missing = chatKeyMissing(model);
-      if (_missing) return json(res, 503, { error: 'NOT_CONFIGURED', message: `该模型未配置：缺少 ${_missing}，请站长按 .env.example 填写对应的免费 / 付费密钥。` });
+      // 兜底：如果用户选的模型没配 key，不要直接失败，自动用已配置的免费模型代答
+      // （优先 Pollinations），并在回复里注明实际用的模型；全部 key 渠道都没配时落到
+      // 免 key 的 AI Horde 文本（慢，社区模型），所以聊天基本不再报 503。
+      // 注意：兜底前不建空对话、不写用户消息，代答成功后再按实际用的模型写库。
+      let usedModel = model, fallbackNote = null;
+      if (chatKeyMissing(usedModel)) {
+        const fb = pickFallbackChatModel();
+        if (!fb) return json(res, 503, { error: 'NOT_CONFIGURED', message: `该模型未配置：缺少 ${chatKeyMissing(usedModel)}，请站长按 .env.example 填写对应的免费 / 付费密钥。` });
+        fallbackNote = `你选的「${shortModelLabel(model.label)}」暂未配置，已自动用「${shortModelLabel(fb.label)}」代答。`;
+        usedModel = fb;
+      }
       let convId = null, history = [];
       if (isTemp) {
         if (Array.isArray(b.history)) history = b.history
@@ -742,16 +874,16 @@ const server = http.createServer(async (req, res) => {
       } else {
         convId = b.conversationId || (() => { const id = uid(); db.prepare('INSERT INTO conversations(id,user_id,title,created_at,updated_at) VALUES(?,?,?,?,?)').run(id, me.id, String(b.message || '').slice(0, 20) || '新对话', now(), now()); return id; })();
         history = db.prepare('SELECT role,content FROM messages WHERE conv_id=? ORDER BY created_at DESC LIMIT 20').all(convId).reverse();
-        db.prepare('INSERT INTO messages(id,conv_id,role,content,model,created_at) VALUES(?,?,?,?,?,?)').run(uid(), convId, 'user', b.message, model.id, now());
+        db.prepare('INSERT INTO messages(id,conv_id,role,content,model,created_at) VALUES(?,?,?,?,?,?)').run(uid(), convId, 'user', b.message, usedModel.id, now());
       }
-      const r = await callLLM(model, [...history, { role: 'user', content: b.message }], getSettings(me.id).thinking);
+      const r = await callLLM(usedModel, [...history, { role: 'user', content: b.message }], getSettings(me.id).thinking);
       if (r.status !== 200) return json(res, r.status, { error: r.error, message: r.message, conversationId: convId });
       if (!isTemp) {
-        db.prepare('INSERT INTO messages(id,conv_id,role,content,model,thinking,created_at) VALUES(?,?,?,?,?,?,?)').run(uid(), convId, 'assistant', r.text, model.id, r.thinking || '', now());
+        db.prepare('INSERT INTO messages(id,conv_id,role,content,model,thinking,created_at) VALUES(?,?,?,?,?,?,?)').run(uid(), convId, 'assistant', r.text, usedModel.id, r.thinking || '', now());
         db.prepare('UPDATE conversations SET updated_at=? WHERE id=?').run(now(), convId);
         bumpUsage(me.id);
       }
-      return json(res, 200, { conversationId: convId, text: r.text, thinking: r.thinking || '', model: model.id, temp: isTemp });
+      return json(res, 200, { conversationId: convId, text: r.text, thinking: r.thinking || '', model: usedModel.id, fallbackNote: fallbackNote || null, temp: isTemp });
     }
     // ---- 图片生成：Pollinations 真接口；Flux 免 key 可用，Seedream / Nano Banana 要 Plus + 付费余额 ----
     if (req.method === 'POST' && p === '/api/image') {
@@ -773,7 +905,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
     // ---- 视频生成：多渠道聚合 + 失败自动换下一个渠道 ----
-    // 免费账号只能用免费渠道（智谱 CogVideoX-Flash、Magic Hour），且每月限量；Plus / 豆包高级可用全部渠道。
+    // 免费账号只能用免费渠道（智谱 CogVideoX-Flash、Magic Hour、Agnes Video 2.5 Flash），且每月限量；Plus / 豆包高级可用全部渠道。
     // 视频是异步长任务：规定时间内出结果直接返回，否则返回 202 + jobId，前端轮询 /api/video/job/:id。
     if (req.method === 'POST' && p === '/api/video') {
       const b = await readBody(req);
@@ -786,8 +918,8 @@ const server = http.createServer(async (req, res) => {
       const allowed = VIDEO_CHANNELS.filter(ch => me.plan === 'free' ? ch.free : true);
       const configured = allowed.filter(ch => process.env[ch.keyEnv]);
       if (!configured.length) return json(res, 503, { error: 'NOT_CONFIGURED', message: '视频生成未配置：' + (me.plan === 'free'
-        ? '免费视频渠道需要站长配置 ZHIPU_API_KEY（智谱 CogVideoX-Flash 免费）或 MAGIC_HOUR_API_KEY（Magic Hour 注册即送免费额度，无需绑卡，见 .env.example）。'
-        : '请站长配置至少一个视频渠道密钥：ZHIPU_API_KEY（免费）/ MAGIC_HOUR_API_KEY（免费额度）/ SILICONFLOW_API_KEY / REPLICATE_API_TOKEN / FAL_KEY / GEMINI_API_KEY / HF_TOKEN（见 .env.example）。') });
+        ? '免费视频渠道需要站长配置 ZHIPU_API_KEY（智谱 CogVideoX-Flash 免费）或 MAGIC_HOUR_API_KEY（Magic Hour 注册即送免费额度，无需绑卡）或 AGNES_API_KEY（Agnes 免费 key，Video 2.5 Flash 限时 $0，见 .env.example）。'
+        : '请站长配置至少一个视频渠道密钥：ZHIPU_API_KEY（免费）/ MAGIC_HOUR_API_KEY（免费额度）/ AGNES_API_KEY（免费·限时）/ SILICONFLOW_API_KEY / REPLICATE_API_TOKEN / FAL_KEY / GEMINI_API_KEY / HF_TOKEN（见 .env.example）。') });
       const jobId = uid();
       const job = { id: jobId, status: 'processing', videoUrl: null, channel: null, attempts: [], error: null, createdAt: now() };
       videoJobs.set(jobId, job);
