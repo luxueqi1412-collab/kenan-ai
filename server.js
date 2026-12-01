@@ -1779,24 +1779,146 @@ const server = http.createServer(async (req, res) => {
     // 返回 { err: { status, body } } 或上下文：
     // { model（用户选的）, usedModel（实际首选）, fallbackNote, routeNote, fastText,
     //   hedge（对冲候选模型数组）, st, noStore, isTemp, convId, history }
+    // __IMAGE_INTENT_START__
+    // 聊天里“生成一张图片”意图检测（纯函数，kenan-verify/test.js 直接单测）。
+    // 规则：
+    //  ① 祈使开头（请/帮我/给我 + 生成/创建/做/画 + 图片类词 或 画 + 量词 + 对象）→ 触发；
+    //  ② 文中含“生成一张图片/帮我画/给我画/请画/生成图片”等明确请求 → 触发；
+    //  ③ 问句守卫（关于图片生成的提问：是什么/怎么/如何/为什么/能不能/可以…吗/是否/有何）
+    //     或提示词本身以问句词开头（是/有/吗/怎么/如何/什么/为什么）→ 不触发；
+    //  ④ 英文同理：generate/draw/create an image (of X) / draw me a X / can you draw a X → 触发；
+    //     how/what/can you generate images? 之类的提问 → 不触发。
+    // 返回 { prompt, hasSubject } | null；prompt 为空时调用方用默认提示词。
+    function detectImageIntent(text) {
+      const s = String(text || '').trim().replace(/\s+/g, ' ');
+      if (!s) return null;
+      // 去掉提示词首尾的分隔符和尾部语气词（“好吗/可以吗/行吗/吗/呢/吧/？”）。
+      const cleanPrompt = p => String(p || '')
+        .replace(/^[\s:：,，—\-]+/, '')
+        .replace(/(好吗|可以吗|行吗|好么|吗|呢|吧)\s*[？?。.!！]*$/, '')
+        .replace(/[\s:：,，—\-]+$/, '')
+        .replace(/[？?。.!！]+$/, '')
+        .trim();
+      const qStart = /^(是|有|吗|呢|怎么|如何|什么|为什|能不|可不可|是否|到底)/;
+      const qInside = /(有什么|怎么|如何|为什么|为啥|是什么|能不能|可不可以|是否|什么意思|什么原理)/;
+      // 空提示词不是问句（“生成一张图片”无对象 → 用默认提示词）；只有问句词才算误触发。
+      const badPrompt = p => p && (qStart.test(p) || qInside.test(p));
+      // ---- 英文 ----
+      let m;
+      if ((m = s.match(/^(please\s+)?(generate|create|draw|make|paint)\s+(?:an?\s+)?(image|picture|photo|illustration|artwork|poster)\b[\s:：,，-]*(.*)$/i))) {
+        const p = cleanPrompt((m[4] || '').replace(/^of\s+/i, ''));
+        return { prompt: p, hasSubject: p.length > 0 };
+      }
+      if ((m = s.match(/^(please\s+)?(draw|paint)\s+(?:me\s+)?(.+)$/i))) {
+        const p = cleanPrompt(m[3]);
+        if (badPrompt(p) || /^(what|how|why)\b/i.test(p)) return null;
+        return { prompt: p, hasSubject: p.length > 0 };
+      }
+      if ((m = s.match(/\b(can you|could you)\s+(generate|create|draw|make|paint)\s+(?:an?\s+)?(image|picture|photo|illustration|artwork|poster)\s+of\s+(.+)$/i))
+        || (m = s.match(/\b(can you|could you)\s+(draw|paint)\s+(?:me\s+)?(.+)$/i))) {
+        const p = cleanPrompt(m[m.length - 1]);
+        if (badPrompt(p)) return null;
+        return { prompt: p, hasSubject: p.length > 0 };
+      }
+      if (/^(how|what|why|when|where)\b/i.test(s)
+        || /\bwhat is\b[^.?!]*\b(image|picture) generation\b/i.test(s)
+        || /\bhow\b[^.?!]*\b(generate|create|draw|make)\b/i.test(s)
+        || /\b(can|could|do) you\b[^.?!]*\b(generate|create|draw|make|paint)\b[^.?!]*\b(images?|pictures?)\s*\??$/i.test(s)
+        || /\bcan (i|we)\b[^.?!]*\b(generate|create|draw|make)\b/i.test(s)) return null;
+      // ---- 中文 ----
+      // ① 画 + 量词 + 对象（先于“生成图片”分支：避免“画一幅山水画”的“山水画”被当成量词后的图片类名词吃掉）
+      // 量词保留进提示词（“一只猫”比光秃秃的“猫”更自然）；对象本身就是“图片/画”时算无对象。
+      if ((m = s.match(/^(请\s*)?(帮我|给我)?\s*画\s*(一只|一个|一张|一幅|个|张|幅|只)\s*(.+)$/))) {
+        const p = cleanPrompt(m[m.length - 1]);
+        if (badPrompt(p)) return null;
+        if (/^(图片|图像|图|画|插画|海报|壁画|漫画)$/.test(p)) return { prompt: '', hasSubject: false };
+        return { prompt: (m[3] || '') + p, hasSubject: true };
+      }
+      // ② 生成/创建/做/画 + 图片类词
+      if ((m = s.match(/^(请\s*)?(帮我|给我)?\s*(生成|创建|做|画)\s*(一张|一幅|一个|一只|一副|个|张|幅|只)?\s*(图片|图像|图|画|插画|海报|壁画|漫画)\s*[:：,，-]?\s*(.*)$/))) {
+        const p = cleanPrompt(m[m.length - 1]);
+        if (badPrompt(p)) return null;
+        return { prompt: p, hasSubject: p.length > 0 };
+      }
+      // ③ 画 + 对象（无量词，如“画猫”；对象只是量词或“图片”时算无对象）
+      if ((m = s.match(/^(请\s*)?(帮我|给我)?\s*画\s*(.+)$/))) {
+        const p = cleanPrompt(m[m.length - 1]);
+        if (badPrompt(p)) return null;
+        if (/^(图片|图像|图|画|插画|海报|壁画|漫画|一个|一张|一只|一幅|个|张|幅|只)$/.test(p)) return { prompt: '', hasSubject: false };
+        return { prompt: p, hasSubject: p.length > 0 };
+      }
+      // ④ 问句守卫：关于图片生成的提问
+      if (/(是什么|什么意思|怎么|如何|为什么|为啥|能不能|可不可以|是否|有何|什么原理|怎么用|怎么弄|怎么操作|如何使用)/.test(s)
+        || /(可以|能|会)\s*(生成|画|做|创建)/.test(s)) return null;
+      // ⑤ 文中明确请求
+      const mid = s.match(/(生成一张图片|生成一幅画|生成一张图|生成图片|帮我画|给我画|帮我生成|请画|画一张|画一幅)\s*[:：,，-]?\s*(.*)$/);
+      if (mid) {
+        const p = cleanPrompt(mid[2] || '');
+        if (badPrompt(p)) return null;
+        return { prompt: p, hasSubject: p.length > 0 };
+      }
+      return null;
+    }
+    // __IMAGE_INTENT_END__
+    const DEFAULT_IMAGE_PROMPT = {
+      zh: '一幅精美的风景插画',
+      en: 'A beautiful landscape illustration',
+      ja: '美しい風景のイラスト',
+    };
+    const IMAGE_CAPTION = {
+      zh: '已为你生成图片：',
+      en: 'Here is the image I generated: ',
+      ja: '画像を生成しました：',
+    };
+    // 图片生成共用：/api/image 与聊天图片意图都走这里（多渠道聚合 + 失败自动换下一个）。
+    // 假设分层/额度已在调用方校验过。返回 { ok, imageUrl, model, fallbackNote, attempts }
+    // 或 { ok:false, error, message, attempts }。
+    // countUsage=true 时只统计成功生成的（bumpMedia + recordMedia），临时聊天传 false。
+    async function generateImageForUser(userId, plan, preferred, prompt, refImageUrl, countUsage = true) {
+      const candidates = imageFallbackOrder(preferred, plan);
+      if (!candidates.length) return { ok: false, error: 'NOT_CONFIGURED', message: '图片渠道均未配置：请站长按 .env.example 填写对应的免费 / 付费密钥。', attempts: [] };
+      const attempts = [];
+      for (const cand of candidates) {
+        try {
+          const imageUrl = await callImageModel(cand, prompt, cand.provider === 'pollinations' ? refImageUrl : null);
+          if (countUsage) { bumpMedia(userId, 'image'); recordMedia(userId, 'image', imageUrl, prompt); }
+          const fallbackNote = cand.id !== preferred.id ? `「${shortModelLabel(preferred.label)}」失败，已自动用「${shortModelLabel(cand.label)}」生成。` : null;
+          return { ok: true, imageUrl, model: cand.id, fallbackNote: fallbackNote || null, attempts: attempts.length };
+        } catch (e) {
+          attempts.push({ model: cand.id, label: shortModelLabel(cand.label), error: String(e.message || e).replace(/^NOT_CONFIGURED:/, '').slice(0, 200) });
+        }
+      }
+      const detail = attempts.map(a => `「${a.label}」：${a.error}`).join('；');
+      return { ok: false, error: 'ALL_IMAGE_CHANNELS_FAILED', message: `图片生成失败，全部 ${attempts.length} 个渠道都试过了：${detail}`, attempts };
+    }
     function prepareChat(me, b) {
       // auto：没发 model、发了 'auto'、或显式 auto=true → 走智能路由；
       // 明确选了模型 id（含未知 id 回落到默认模型）→ 尊重选择，只在未配置/失败时兜底。
       const autoRequested = b.model === AUTO_MODEL_ID || b.model === undefined || b.model === null || b.auto === true;
       const model = autoRequested ? DEFAULT_MODEL : (MODELS.find(m => m.id === b.model) || DEFAULT_MODEL);
       const tierRank = { free: 0, plus: 1, doubao: 2 }, planRank = { free: 0, plus: 1, doubao: 2 };
-      if (tierRank[model.tier] > planRank[me.plan]) return { err: { status: 403, body: { error: '该模型需要升级：免费账号请升级 Plus / 豆包高级后再用。' } } };
       const isTemp = b.temp === true;
-      if (!isTemp && usageCount(me.id) >= monthlyLimit(me.plan, me.id)) return { err: { status: 429, body: { error: '本月额度已用完，请升级或等下月重置。' } } };
       const msg = String(b.message || '');
+      // 聊天里的图片意图：不走 LLM、不走聊天分层与聊天用量，改走图片生成（图片额度校验见下）。
+      let imageIntent = null;
+      const imageIntentRaw = detectImageIntent(msg);
+      if (imageIntentRaw) {
+        if (!isTemp && mediaCount(me.id, 'image') >= mediaLimit(me.plan, 'image')) return { err: { status: 429, body: { error: '本月图片额度已用完，请升级或等下月重置。' } } };
+        const st0 = getSettings(me.id);
+        const lang0 = ['zh', 'en', 'ja'].includes(st0.language) ? st0.language : 'zh';
+        imageIntent = { prompt: imageIntentRaw.prompt || DEFAULT_IMAGE_PROMPT[lang0], hasSubject: imageIntentRaw.hasSubject, lang: lang0 };
+      }
+      if (!imageIntent && tierRank[model.tier] > planRank[me.plan]) return { err: { status: 403, body: { error: '该模型需要升级：免费账号请升级 Plus / 豆包高级后再用。' } } };
+      if (!imageIntent && !isTemp && usageCount(me.id) >= monthlyLimit(me.plan, me.id)) return { err: { status: 429, body: { error: '本月额度已用完，请升级或等下月重置。' } } };
       const userKeys = loadUserKeys(me.id); // 用户自带 key（BYOK）：服务端没配时顶上
       const configured = configuredChatIds(userKeys);
       let usedModel = model, fallbackNote = null, routeNote = null, fastText = null, hedge = null;
       // 本地快答：任何选择都先算（算术/问候/时间/身份），命中就不调模型、毫秒级回。
-      const fast = fastAnswer(msg);
+      // 图片意图不走快答（“画一个1+1”之类也不能被算术快答劫持）。
+      const fast = imageIntent ? null : fastAnswer(msg);
       if (fast !== null) {
         fastText = fast;
-      } else if (autoRequested) {
+      } else if (!imageIntent && autoRequested) {
         // 智能路由只在自动档生效：简单/普通 → 最快已配置渠道；复杂 → 最强已配置模型。
         const route = routeChatModel(model.id, msg, me.plan, configured, MODELS, DEFAULT_MODEL_ID);
         if (route.kind === 'fast') fastText = route.text; // 防御：fastAnswer 已算过，正常不会走到
@@ -1811,7 +1933,7 @@ const server = http.createServer(async (req, res) => {
       // 兜底：如果实际要用的模型没配 key，不要直接失败，自动用已配置的免费模型代答
       // （优先 Pollinations），并在回复里注明实际用的模型；全部 key 渠道都没配时落到
       // 免 key 的 AI Horde 文本（慢，社区模型），所以聊天基本不再报 503。
-      if (fastText === null && chatKeyMissing(usedModel, userKeys)) {
+      if (!imageIntent && fastText === null && chatKeyMissing(usedModel, userKeys)) {
         const fb = pickFallbackChatModel(userKeys);
         if (!fb) return { err: { status: 503, body: { error: 'NOT_CONFIGURED', message: `该模型未配置：缺少 ${chatKeyMissing(usedModel, userKeys)}，请站长按 .env.example 填写对应的免费 / 付费密钥。` } } };
         fallbackNote = `你选的「${shortModelLabel(model.label)}」暂未配置，已自动用「${shortModelLabel(fb.label)}」代答。`;
@@ -1833,7 +1955,7 @@ const server = http.createServer(async (req, res) => {
         history = st.referenceHistory === false ? [] : db.prepare('SELECT role,content FROM messages WHERE conv_id=? ORDER BY created_at DESC LIMIT 20').all(convId).reverse();
         db.prepare('INSERT INTO messages(id,conv_id,role,content,model,created_at) VALUES(?,?,?,?,?,?)').run(uid(), convId, 'user', msg, usedModel.id, now());
       }
-      return { model, usedModel, fallbackNote, routeNote, fastText, hedge, st, noStore, isTemp, convId, history, auto: autoRequested, message: msg, userKeys };
+      return { model, usedModel, fallbackNote, routeNote, fastText, hedge, st, noStore, isTemp, convId, history, auto: autoRequested, message: msg, userKeys, imageIntent };
     }
     // 整段聊天尝试链：首选模型 → 兜底顺序；每次失败（503 未配置 / 超时 / 5xx / 429）换下一个；
     // 全部失败才报错。自动快路径第一次尝试用对冲竞速（hedgedCall）。
@@ -1877,6 +1999,18 @@ const server = http.createServer(async (req, res) => {
       const b = await readBody(req);
       const prep = prepareChat(me, b);
       if (prep.err) return json(res, prep.err.status, prep.err.body);
+      // 聊天里的图片意图：走图片生成（多渠道聚合），不占聊天额度、只计图片用量（临时聊天不计）。
+      if (prep.imageIntent) {
+        const out = await generateImageForUser(me.id, me.plan, IMAGE_MODELS[0], prep.imageIntent.prompt, null, !prep.isTemp);
+        if (!out.ok) return json(res, 503, { error: out.error, message: out.message, conversationId: prep.convId });
+        const caption = IMAGE_CAPTION[prep.imageIntent.lang] + prep.imageIntent.prompt;
+        const content = caption + '\n\n![图片](' + out.imageUrl + ')';
+        if (!prep.noStore) {
+          db.prepare('INSERT INTO messages(id,conv_id,role,content,model,thinking,created_at) VALUES(?,?,?,?,?,?,?)').run(uid(), prep.convId, 'assistant', content, out.model, '', now());
+          db.prepare('UPDATE conversations SET updated_at=? WHERE id=?').run(now(), prep.convId);
+        }
+        return json(res, 200, { conversationId: prep.convId, text: caption, imageUrl: out.imageUrl, model: out.model, imageIntent: true, fallbackNote: out.fallbackNote || null, temp: prep.isTemp });
+      }
       const saveAssistant = (text, thinking, usedModel) => {
         if (!prep.noStore) {
           db.prepare('INSERT INTO messages(id,conv_id,role,content,model,thinking,created_at) VALUES(?,?,?,?,?,?,?)').run(uid(), prep.convId, 'assistant', text, usedModel.id, thinking || '', now());
@@ -1908,6 +2042,21 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
       res.on('error', () => {}); // 客户端中途断开时，后续 res.write 不抛错、不崩服务
       const send = obj => { try { res.write('data: ' + JSON.stringify(obj) + '\n\n'); } catch {} };
+      // 聊天里的图片意图（流式）：同样走图片生成，done 事件带 imageUrl，前端渲染成图片。
+      if (prep.imageIntent) {
+        const out = await generateImageForUser(me.id, me.plan, IMAGE_MODELS[0], prep.imageIntent.prompt, null, !prep.isTemp);
+        if (!out.ok) { send({ type: 'error', message: out.message }); try { res.end(); } catch {} return; }
+        const caption = IMAGE_CAPTION[prep.imageIntent.lang] + prep.imageIntent.prompt;
+        const content = caption + '\n\n![图片](' + out.imageUrl + ')';
+        if (!prep.noStore) {
+          db.prepare('INSERT INTO messages(id,conv_id,role,content,model,thinking,created_at) VALUES(?,?,?,?,?,?,?)').run(uid(), prep.convId, 'assistant', content, out.model, '', now());
+          db.prepare('UPDATE conversations SET updated_at=? WHERE id=?').run(now(), prep.convId);
+        }
+        send({ type: 'delta', text: caption });
+        send({ type: 'done', text: caption, thinking: '', model: out.model, conversationId: prep.convId, imageUrl: out.imageUrl, imageIntent: true, fallbackNote: out.fallbackNote || null, temp: prep.isTemp });
+        try { res.end(); } catch {}
+        return;
+      }
       const saveAssistant = (text, thinking, usedModel) => {
         if (!prep.noStore) {
           db.prepare('INSERT INTO messages(id,conv_id,role,content,model,thinking,created_at) VALUES(?,?,?,?,?,?,?)').run(uid(), prep.convId, 'assistant', text, usedModel.id, thinking || '', now());
@@ -1976,25 +2125,9 @@ const server = http.createServer(async (req, res) => {
           refImageUrl = `${proto}://${host}/${rp.path}`;
         }
       }
-      const candidates = imageFallbackOrder(im, me.plan);
-      if (!candidates.length) return json(res, 503, { error: 'NOT_CONFIGURED', message: '图片渠道均未配置：请站长按 .env.example 填写对应的免费 / 付费密钥。' });
-      const attempts = []; // 失败记录：[{ model, label, error }]，用于全失败时的报错和前端提示
-      for (const cand of candidates) {
-        try {
-          const imageUrl = await callImageModel(cand, prompt, cand.provider === 'pollinations' ? refImageUrl : null);
-          bumpMedia(me.id, 'image'); // 只统计成功生成的
-          // 媒体库：图片落盘（不把 base64 存库），方便“资料库”页浏览/删除。
-          recordMedia(me.id, 'image', imageUrl, prompt);
-          const fallbackNote = cand.id !== im.id
-            ? `「${shortModelLabel(im.label)}」失败，已自动用「${shortModelLabel(cand.label)}」生成。`
-            : null;
-          return json(res, 200, { imageUrl, model: cand.id, fallbackNote: fallbackNote || null, attempts: attempts.length });
-        } catch (e) {
-          attempts.push({ model: cand.id, label: shortModelLabel(cand.label), error: String(e.message || e).replace(/^NOT_CONFIGURED:/, '').slice(0, 200) });
-        }
-      }
-      const detail = attempts.map(a => `「${a.label}」：${a.error}`).join('；');
-      return json(res, 503, { error: 'ALL_IMAGE_CHANNELS_FAILED', message: `图片生成失败，全部 ${attempts.length} 个渠道都试过了：${detail}` });
+      const out = await generateImageForUser(me.id, me.plan, im, prompt, refImageUrl, true);
+      if (!out.ok) return json(res, 503, { error: out.error, message: out.message });
+      return json(res, 200, { imageUrl: out.imageUrl, model: out.model, fallbackNote: out.fallbackNote || null, attempts: out.attempts });
     }
     // ---- 视频生成：多渠道聚合 + 失败自动换下一个渠道 ----
     // 免费账号只能用免费渠道（智谱 CogVideoX-Flash、Magic Hour、Agnes Video 2.5 Flash），且每月限量；Plus / 豆包高级可用全部渠道。
@@ -2088,7 +2221,12 @@ const server = http.createServer(async (req, res) => {
       const file = p === '/' ? 'index.html' : p.slice(1);
       const safe = path.join(__dirname, 'public', path.normalize(file).replace(/^(\.\.[/\\])+/, ''));
       if (!safe.startsWith(path.join(__dirname, 'public')) || !fs.existsSync(safe) || fs.statSync(safe).isDirectory()) return json(res, 404, { error: 'not found' });
-      res.writeHead(200, { 'content-type': MIME[path.extname(safe)] || 'application/octet-stream' });
+      // 入口 HTML/JS/CSS 不缓存：部署后用户下次打开一定拿到最新代码。
+      // 之前没有任何 Cache-Control，浏览器可能一直用缓存的旧 app.js，表现为
+      // “修好了但用户那边还是旧行为”（2026-12-01 16:22 线上复核时默认模型/语言仍是旧表现的主因之一）。
+      const headers = { 'content-type': MIME[path.extname(safe)] || 'application/octet-stream' };
+      if (['.html', '.js', '.css'].includes(path.extname(safe))) headers['cache-control'] = 'no-store';
+      res.writeHead(200, headers);
       return fs.createReadStream(safe).pipe(res);
     }
     return json(res, 404, { error: 'not found' });
