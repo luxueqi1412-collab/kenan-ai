@@ -52,6 +52,20 @@
 | Llama 3.3 70B、GPT-OSS 120B | SambaNova | 每模型 20 次/天（另送 $5 新账号试用额度，90 天有效） | cloud.sambanova.ai | SAMBANOVA_API_KEY |
 | Llama 3.3 70B、Llama 3.1 8B | Cloudflare Workers AI | 免费 10000 Neurons/天 | dash.cloudflare.com（需 API Token + Account ID） | CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID |
 | 免费自动路由（openrouter/free） | OpenRouter | 在所有免费模型里自动选一个可用的 | openrouter.ai/keys | OPENROUTER_API_KEY |
+| Nemotron 3 Ultra 550B、Nemotron 3 Nano Reasoning、Ernie 5.5 Flash、Nemotron 3.5 Lightning | OpenRouter `:free`（第 5 轮新增，2026-12-01 实测 `:free` 列表定价 0） | 20 次/分钟、50 次/天（免费列表会轮换，未上线时自动兜底） | openrouter.ai/keys | OPENROUTER_API_KEY |
+
+### 第 5 轮：质量与全站功能（2026-12-01）
+
+- **联网搜索（RAG-lite）**：问题含“最新/今天/新闻/价格”等时效词时，先查 DuckDuckGo 公开 HTML（已真实验证可用）+ 维基百科摘要（免 key），摘要拼进 system prompt 再回答；查不到就静默跳过。`POST /api/search` 可测试。
+- **复杂问题评审择优**：自动档复杂问题并行调最强两个已配置模型，再用最快模型当评审二选一；评审失败/超时取第一个成功的，全程超时保护，失败回落普通兜底链。`COMPLEX_JUDGE=0` 可关闭。
+- **BYOK（用户自带 key）**：设置 → 安全凭证存储，填自己的免费 key（Groq/Cerebras/Gemini/OpenRouter/DeepSeek/ChatAnywhere/Cohere/Agnes/智谱/SiliconFlow/glhf/SambaNova/NVIDIA/Cloudflare/Pollinations/GitHub），AES-256-GCM 加密存库；服务端没配的渠道用它顶上，模型立刻显示已配置。
+- **双重验证（TOTP）**：设置 → 安全 → 双重验证，验证器 App 扫码开启；登录时多一步 6 位验证码。**通行密钥（Passkeys）未接**：WebAuthn 需站长配置域名校验，浏览器端无法完整验证，页面已如实说明。
+- **应用锁 PIN**：设置 → 应用锁，4–8 位数字 PIN（哈希存库），开站/闲置超时后要输 PIN 才能用，忘记 PIN 可退出登录重登。
+- **推荐码**：注册时发 6 位码，被推荐人填码绑定；每成功邀请 1 人 +50 次/月，上限 +500。注册页可填码，设置 → 兑现推荐码可查计数与奖励。
+- **参考照片**：设置 → 常规上传（≤400KB），图片生成时可选作参考图，走 Pollinations img2img（已真实验证可用，失败自动去掉参考图重试）。
+- **资料库 / 项目**：侧边栏资料库看已生成的图片/视频（自动存库）；项目可给对话分组、按项目过滤。
+- **Codex 代码助手**：设置 → Codex，生成/解释/修复/优化/写测试，流式出结果。**远程控制**：设置 → 远程控制，本站地址 + 二维码 + 已登录设备。**连接器**：网络搜索（内置可测）、GitHub（PAT 连接 + 仓库搜索）、Google Drive/Notion/Slack 需 OAuth（站长配置后可用，页内有免费开通步骤）。**钱包**：套餐/用量/我的付款单。**权限**：通知/麦克风/相机真实状态 + 请求按钮。**消息渠道**：浏览器通知/页面内提示 + 测试通知。**设备**：登录记录（IP/UA）+ 退出其他设备。**实时语音对话**：设置 → 语音开启，说话自动发、回答自动朗读。
+- **仍需用户自己申请**：微信/QQ/Google 登录、短信验证码（入口保留，页内说明免费申请路径）；各渠道免费 key（站长或用户填，见 `.env.example` 与凭证存储页的申请入口）。
 
 ### 付费聊天模型（Plus 档，对标/超过 ChatGPT，需站长充值）
 

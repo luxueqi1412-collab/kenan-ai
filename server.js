@@ -18,6 +18,8 @@
 //    （agnes-3.0-flash，免费 key $0 限时免费、文本 20 次/分钟；另有免费图片
 //    agnes-image-2.1-flash 和免费视频 agnes-video-2.5-flash）、AI Horde 文本
 //    （匿名免 key，志愿者 GPU 池，社区小模型、排队慢，只做最后兜底）。
+//    第 5 轮（2026-12-01，OpenRouter 官方 :free 列表实测定价 0 后接入）：
+//    Nemotron 3 Ultra 550B、Nemotron 3 Nano Reasoning、Ernie 5.5 Flash、Nemotron 3.5 Lightning。
 //    免费档只能聊天和生成图片，免费视频每月限 3 条且只走免费渠道（VIDEO_FREE_MONTHLY=0 可关掉）。
 //    Mistral 免费 API 已于 2026-11 初取消（Free mode 不再含 API 访问，调接口返回 402），不接；
 //    Chutes 免费层已于 2026-03-15 取消（官网定价页 FAQ 明确“目前不提供免费层”），不接；
@@ -81,22 +83,128 @@ CREATE TABLE IF NOT EXISTS login_events(id TEXT PRIMARY KEY, user_id TEXT, metho
 CREATE TABLE IF NOT EXISTS usage(user_id TEXT, month TEXT, count INTEGER, PRIMARY KEY(user_id, month));
 CREATE TABLE IF NOT EXISTS usage_media(user_id TEXT, month TEXT, kind TEXT, count INTEGER, PRIMARY KEY(user_id, month, kind));
 CREATE TABLE IF NOT EXISTS plugins(user_id TEXT, key TEXT, enabled INTEGER, PRIMARY KEY(user_id, key));
+-- 第 5 轮新增：用户自带 key（BYOK，AES 加密存）、参考照片、媒体库、项目、邀请
+CREATE TABLE IF NOT EXISTS user_keys(user_id TEXT, provider TEXT, enc TEXT, updated_at TEXT, PRIMARY KEY(user_id, provider));
+CREATE TABLE IF NOT EXISTS reference_photos(id TEXT PRIMARY KEY, user_id TEXT, path TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS media_library(id TEXT PRIMARY KEY, user_id TEXT, kind TEXT, url TEXT, prompt TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, user_id TEXT, name TEXT, created_at TEXT);
 `);
+// 迁移：token_version（会话吊销用）。改密码 / “退出其他设备”时 +1，旧 token 立即失效；
+// 老库没有这列时补上（已存在则忽略），默认 0 与旧 token 的 v=0 一致，老 token 继续有效。
+try { db.exec(`ALTER TABLE users ADD COLUMN token_version INTEGER DEFAULT 0`); } catch {}
+// 第 5 轮迁移：推荐码 / 2FA / 应用 PIN / 登录设备信息 / 对话所属项目（老库补列，已存在则忽略）。
+try { db.exec(`ALTER TABLE users ADD COLUMN referral_code TEXT`); } catch {}
+try { db.exec(`ALTER TABLE users ADD COLUMN referred_by TEXT`); } catch {}
+try { db.exec(`ALTER TABLE users ADD COLUMN totp_secret TEXT`); } catch {}
+try { db.exec(`ALTER TABLE users ADD COLUMN totp_enabled INTEGER DEFAULT 0`); } catch {}
+try { db.exec(`ALTER TABLE users ADD COLUMN app_pin_hash TEXT`); } catch {}
+try { db.exec(`ALTER TABLE login_events ADD COLUMN ip TEXT`); } catch {}
+try { db.exec(`ALTER TABLE login_events ADD COLUMN user_agent TEXT`); } catch {}
+try { db.exec(`ALTER TABLE conversations ADD COLUMN project_id TEXT`); } catch {}
+// 老账号补推荐码（新注册时生成；老账号首次用到时生成）。
+for (const u of db.prepare(`SELECT id FROM users WHERE referral_code IS NULL OR referral_code=''`).all()) {
+  try { db.prepare(`UPDATE users SET referral_code=? WHERE id=?`).run(makeReferralCode(), u.id); } catch {}
+}
+function makeReferralCode() {
+  return crypto.randomBytes(4).toString('hex').slice(0, 6).toUpperCase();
+}
 const BUILTIN_PLUGINS = ['web-search', 'file-reader', 'image-edit', 'calendar'];
 const uid = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
 const monthKey = () => now().slice(0, 7);
 
-// ---- 密码：scrypt 哈希；会话：HMAC 签名 token（1 小时有效期改为 30 天，移动端常用）----
+// ---- 密码：scrypt 哈希；会话：HMAC 签名 token（30 天有效，移动端常用）----
+// token 里带 v=token_version：改密码 / 退出其他设备时服务端把 users.token_version +1，
+// 旧 token 的 v 对不上就失效（之前是纯无状态 token，改密码也吊销不了其他设备）。
 function hashPw(pw, salt = crypto.randomBytes(16).toString('hex')) {
   return { salt, hash: crypto.scryptSync(pw, salt, 64).toString('hex') };
 }
 function checkPw(pw, salt, hash) {
   return crypto.timingSafeEqual(Buffer.from(crypto.scryptSync(pw, salt, 64).toString('hex')), Buffer.from(hash));
 }
+// __SECURITY_START__
+// 用户密钥 / 2FA 密钥 / PIN：纯函数（只依赖 JWT_SECRET），kenan-verify/test.js 提取本块直接单测。
+//  - 用户自带 key 用 AES-256-GCM 加密存库（密钥由 JWT_SECRET 派生），格式 v1:iv:tag:ciphertext（base64）。
+//  - 2FA 用 TOTP（RFC 6238，SHA1，30 秒步长，6 位，校验时前后各容忍 1 步）。
+//  - 应用 PIN 只存 SHA-256 哈希，不存明文。
+function secretKey() { return crypto.createHash('sha256').update(String(JWT_SECRET)).digest(); }
+function encryptSecret(plain) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', secretKey(), iv);
+  const data = Buffer.concat([c.update(String(plain), 'utf8'), c.final()]);
+  const tag = c.getAuthTag();
+  return ['v1', iv.toString('base64'), tag.toString('base64'), data.toString('base64')].join(':');
+}
+function decryptSecret(enc) {
+  try {
+    const parts = String(enc || '').split(':');
+    if (parts.length !== 4 || parts[0] !== 'v1') return null;
+    const d = crypto.createDecipheriv('aes-256-gcm', secretKey(), Buffer.from(parts[1], 'base64'));
+    d.setAuthTag(Buffer.from(parts[2], 'base64'));
+    return Buffer.concat([d.update(Buffer.from(parts[3], 'base64')), d.final()]).toString('utf8');
+  } catch { return null; }
+}
+const B32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+function base32Encode(buf) {
+  let out = '', bits = 0, val = 0;
+  for (const byte of buf) { val = (val << 8) | byte; bits += 8; while (bits >= 5) { out += B32_ALPHABET[(val >>> (bits - 5)) & 31]; bits -= 5; } }
+  if (bits > 0) out += B32_ALPHABET[(val << (5 - bits)) & 31];
+  while (out.length % 8) out += '=';
+  return out;
+}
+function base32Decode(str) {
+  const clean = String(str || '').toUpperCase().replace(/=+$/, '').replace(/[^A-Z2-7]/g, '');
+  let bits = 0, val = 0;
+  const bytes = [];
+  for (const ch of clean) { val = (val << 5) | B32_ALPHABET.indexOf(ch); bits += 5; if (bits >= 8) { bytes.push((val >>> (bits - 8)) & 255); bits -= 8; } }
+  return Buffer.from(bytes);
+}
+// timeMs 可注入（测试用固定时间）；stepOffset -1/0/1 容忍时钟偏差。
+function totpCode(secret, timeMs = Date.now(), stepOffset = 0) {
+  const key = base32Decode(secret);
+  const step = Math.floor(timeMs / 30000) + stepOffset;
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(step));
+  const h = crypto.createHmac('sha1', key).update(msg).digest();
+  const off = h[h.length - 1] & 0x0f;
+  const code = ((h[off] & 0x7f) << 24 | (h[off + 1] & 0xff) << 16 | (h[off + 2] & 0xff) << 8 | (h[off + 3] & 0xff)) % 1000000;
+  return String(code).padStart(6, '0');
+}
+function verifyTotp(secret, code, timeMs = Date.now()) {
+  const c = String(code || '').trim();
+  if (!/^\d{6}$/.test(c)) return false;
+  return [-1, 0, 1].some(off => { try { return crypto.timingSafeEqual(Buffer.from(totpCode(secret, timeMs, off)), Buffer.from(c)); } catch { return false; } });
+}
+function hashPin(pin) { return crypto.createHash('sha256').update('kenan-pin:' + String(pin)).digest('hex'); }
+function checkPin(pin, hash) {
+  if (!hash) return false;
+  try { return crypto.timingSafeEqual(Buffer.from(hashPin(pin)), Buffer.from(hash)); } catch { return false; }
+}
+// __SECURITY_END__
+// 短期令牌（2FA 第二步用）：HMAC 签名，5 分钟有效，用途写死在 purpose 里防串用。
+function signTempToken(userId, purpose, seconds = 300) {
+  const exp = Date.now() + seconds * 1000;
+  const body = Buffer.from(JSON.stringify({ sub: userId, p: purpose, exp })).toString('base64url');
+  return body + '.' + crypto.createHmac('sha256', JWT_SECRET).update(body).digest('base64url');
+}
+function verifyTempToken(tok, purpose) {
+  try {
+    const [body, sig] = String(tok || '').split('.');
+    if (!body || !sig) return null;
+    const expect = crypto.createHmac('sha256', JWT_SECRET).update(body).digest('base64url');
+    if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expect))) return null;
+    const d = JSON.parse(Buffer.from(body, 'base64url').toString());
+    if (d.p !== purpose || Date.now() > d.exp) return null;
+    return d.sub;
+  } catch { return null; }
+}
+// 登录记录用：客户端 IP（代理头优先）与 UA，设备管理页展示用。
+function clientIp(req) { return String((req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket?.remoteAddress || '').slice(0, 64); }
+function clientUA(req) { return String(req.headers['user-agent'] || '').slice(0, 200); }
 function signToken(userId) {
+  const v = db.prepare('SELECT token_version FROM users WHERE id=?').get(userId)?.token_version || 0;
   const exp = Date.now() + 30 * 864e5;
-  const body = Buffer.from(JSON.stringify({ sub: userId, exp })).toString('base64url');
+  const body = Buffer.from(JSON.stringify({ sub: userId, v, exp })).toString('base64url');
   return body + '.' + crypto.createHmac('sha256', JWT_SECRET).update(body).digest('base64url');
 }
 function verifyToken(tok) {
@@ -105,7 +213,7 @@ function verifyToken(tok) {
     const expect = crypto.createHmac('sha256', JWT_SECRET).update(body).digest('base64url');
     if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expect))) return null;
     const p = JSON.parse(Buffer.from(body, 'base64url').toString());
-    return p.exp > Date.now() ? p.sub : null;
+    return p.exp > Date.now() ? p : null;
   } catch { return null; }
 }
 function json(res, code, obj) {
@@ -122,17 +230,37 @@ async function readBody(req) {
   try { return raw ? JSON.parse(raw) : {}; } catch { return {}; }
 }
 function authUser(req) {
-  const id = verifyToken((req.headers.authorization || '').replace(/^Bearer /, ''));
-  if (!id) return null;
-  return db.prepare('SELECT * FROM users WHERE id=?').get(id) || null;
+  const p = verifyToken((req.headers.authorization || '').replace(/^Bearer /, ''));
+  if (!p) return null;
+  const u = db.prepare('SELECT * FROM users WHERE id=?').get(p.sub);
+  if (!u) return null;
+  if ((u.token_version || 0) !== (p.v || 0)) return null; // 已被改密码 / 退出其他设备吊销
+  return u;
 }
 function userShape(u) {
   return { id: u.id, account: u.account, name: u.name, email: u.email, phone: u.phone, avatar: u.avatar, plan: u.plan, plan_until: u.plan_until, age_group: u.age_group };
 }
 function getSettings(userId) {
   const row = db.prepare('SELECT json FROM settings WHERE user_id=?').get(userId);
-  const d = { theme: 'system', accent: 'blue', nickname: '', language: 'zh', homeSuggestions: true, webSearch: true, librarySearch: true, voice: 'Rindao', voiceModel: 'Live', voiceLang: 'auto', backgroundChat: true, defaultAssistant: false, adPersonalization: true, thinking: 'ultra' };
+  // language：界面语言（zh/en/ja），前端 i18n 用；theme：system/light/dark；accent：强调色。
+  // customInstructions/responseStyle/nickname：自定义指令，真的拼进每次聊天的 system prompt。
+  // referenceHistory：新对话是否引用同对话的历史；saveHistory：关掉后新对话不保存（像临时聊天）。
+  // improveModel：是否允许用对话改进模型（公开版不拿对话训练，开关只作偏好记录）。
+  // notifyChat/notifyUsage：浏览器通知开关；voice/voiceLang/readAloud：语音朗读相关。
+  const d = { theme: 'system', accent: 'blue', nickname: '', language: 'zh', homeSuggestions: true, webSearch: true, librarySearch: true, visualAnswer: true, voice: 'Rindao', voiceModel: 'Live', voiceLang: 'auto', readAloud: false, voiceChat: false, backgroundChat: true, defaultAssistant: false, adPersonalization: true, thinking: 'ultra', customInstructions: '', responseStyle: '', referenceHistory: true, saveHistory: true, improveModel: false, notifyChat: true, notifyUsage: true, appLock: false, appLockMinutes: 5 };
   return row ? { ...d, ...JSON.parse(row.json) } : d;
+}
+// 个性化 system prompt：昵称 + 自定义指令 + 回复风格 + 保存的记忆（memories 表，最多 10 条）。
+// 有内容时才拼进 callLLM 的 system 消息；没填时不影响原有行为。
+function personalizationText(userId) {
+  const s = getSettings(userId);
+  const parts = [];
+  if (s.nickname) parts.push(`用户希望你称呼他/她为「${String(s.nickname).slice(0, 30)}」。`);
+  if (s.customInstructions) parts.push(`关于用户，你需要知道：${String(s.customInstructions).slice(0, 1000)}`);
+  if (s.responseStyle) parts.push(`回答风格要求：${String(s.responseStyle).slice(0, 1000)}`);
+  const mems = db.prepare('SELECT text FROM memories WHERE user_id=? ORDER BY updated_at DESC LIMIT 10').all(userId);
+  if (mems.length) parts.push('用户保存的记忆：\n' + mems.map(m => '- ' + m.text).join('\n'));
+  return parts.join('\n');
 }
 function bumpUsage(userId) {
   db.prepare(`INSERT INTO usage(user_id,month,count) VALUES(?,?,1)
@@ -141,9 +269,44 @@ function bumpUsage(userId) {
 function usageCount(userId) {
   return db.prepare('SELECT count FROM usage WHERE user_id=? AND month=?').get(userId, monthKey())?.count || 0;
 }
-// 免费版每月 100 次，Plus 1000 次，豆包高级 60000 额度（按 1 次聊天 = 1 额度计，见 README）
-function monthlyLimit(plan) {
-  return plan === 'doubao' ? 60000 : plan === 'plus' ? 1000 : 100;
+// 免费版每月 100 次，Plus 1000 次，豆包高级 60000 额度（按 1 次聊天 = 1 额度计，见 README）。
+// 推荐奖励：每成功邀请 1 人 +50 次/月，上限 +500（userId 传了才算，不传保持旧口径）。
+function monthlyLimit(plan, userId) {
+  const base = plan === 'doubao' ? 60000 : plan === 'plus' ? 1000 : 100;
+  if (!userId) return base;
+  try {
+    const n = db.prepare(`SELECT COUNT(*) c FROM users WHERE referred_by=(SELECT referral_code FROM users WHERE id=?)`).get(userId)?.c || 0;
+    return base + Math.min(n * 50, 500);
+  } catch { return base; }
+}
+// ---- 用户自带 key（BYOK）：用户自己的免费 key 存在 user_keys（AES 加密），
+// 服务端没配该渠道时顶上；密钥只在本次请求解密进内存，接口永远不回显明文。
+// provider → 环境变量名（与 MODELS 的 keyEnv 对应；cloudflare 还要账号 ID，见下）。
+const USER_KEY_ENV = {
+  groq: 'GROQ_API_KEY', cerebras: 'CEREBRAS_API_KEY', gemini: 'GEMINI_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY', deepseek: 'DEEPSEEK_API_KEY', chatanywhere: 'CHATANYWHERE_API_KEY',
+  cohere: 'COHERE_API_KEY', agnes: 'AGNES_API_KEY', zhipu: 'ZHIPU_API_KEY',
+  siliconflow: 'SILICONFLOW_API_KEY', glhf: 'GLHF_API_KEY', sambanova: 'SAMBANOVA_API_KEY',
+  nvidia: 'NVIDIA_API_KEY', cloudflare: 'CLOUDFLARE_API_TOKEN', pollinations: 'OPENAI_API_KEY',
+  github: null, // GitHub PAT 只用于连接器（仓库搜索），不参与聊天
+};
+const USER_KEY_PROVIDERS = Object.keys(USER_KEY_ENV);
+function loadUserKeys(userId) {
+  const out = {};
+  try {
+    for (const r of db.prepare(`SELECT provider, enc FROM user_keys WHERE user_id=?`).all(userId)) {
+      const v = decryptSecret(r.enc);
+      if (v) out[r.provider] = v;
+    }
+  } catch {}
+  return out;
+}
+// 取某环境变量：服务端已配用服务端的；没配则用用户自己的 key（userKeys 按 provider 索引）。
+function envKey(name, userKeys) {
+  if (process.env[name]) return process.env[name];
+  if (!userKeys) return undefined;
+  const prov = Object.keys(USER_KEY_ENV).find(p => USER_KEY_ENV[p] === name);
+  return prov ? userKeys[prov] : undefined;
 }
 // ---- 图片 / 视频用量（按月、按种类计；只统计成功生成的）----
 // 图片：免费 20 张/月，Plus 200 张/月，豆包高级 2000 张/月。
@@ -156,6 +319,20 @@ function mediaLimit(plan, kind) {
 function mediaCount(userId, kind) {
   return db.prepare('SELECT count FROM usage_media WHERE user_id=? AND month=? AND kind=?').get(userId, monthKey(), kind)?.count || 0;
 }
+// 媒体库记录：图片 data URL 落盘为 uploads/media-<id>.jpg（不把 base64 存库）；
+// 远程视频 URL 直接存。失败不抛错（不影响主流程）。
+function recordMedia(userId, kind, url, prompt) {
+  try {
+    let storeUrl = url;
+    const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(url || ''));
+    if (m) {
+      const name = `media-${uid()}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`;
+      fs.writeFileSync(path.join(__dirname, 'uploads', name), Buffer.from(m[2], 'base64'));
+      storeUrl = '/uploads/' + name;
+    }
+    db.prepare('INSERT INTO media_library(id,user_id,kind,url,prompt,created_at) VALUES(?,?,?,?,?,?)').run(uid(), userId, kind, storeUrl, String(prompt || '').slice(0, 200), now());
+  } catch {}
+}
 function bumpMedia(userId, kind) {
   db.prepare(`INSERT INTO usage_media(user_id,month,kind,count) VALUES(?,?,?,1)
     ON CONFLICT(user_id,month,kind) DO UPDATE SET count=count+1`).run(userId, monthKey(), kind);
@@ -164,8 +341,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function fetchWithTimeout(url, opts = {}, ms = 60000) {
   const c = new AbortController();
   const t = setTimeout(() => c.abort(), ms);
+  // 外部信号（对冲竞速时取消落选者、流式客户端断开时取消上游）：任一 abort 都取消本次请求。
+  const onExtAbort = () => c.abort();
+  const ext = opts.signal;
+  if (ext) { if (ext.aborted) c.abort(); else ext.addEventListener('abort', onExtAbort, { once: true }); }
   try { return await fetch(url, { ...opts, signal: c.signal }); }
-  finally { clearTimeout(t); }
+  finally { clearTimeout(t); if (ext) ext.removeEventListener('abort', onExtAbort); }
 }
 
 // ---- 模型目录：按“真实可调用的模型 + 真实免费额度”分层 ----
@@ -225,6 +406,13 @@ const MODELS = [
   { id: 'cloudflare-llama-3.1-8b', label: 'Cloudflare · Llama 3.1 8B（免费·轻量）', tier: 'free', provider: 'cloudflare', upstream: '@cf/meta/llama-3.1-8b-instruct-fp8-fast', keyEnv: 'CLOUDFLARE_API_TOKEN', note: 'Cloudflare 免费：10000 Neurons/天' },
   // OpenRouter 自动路由：openrouter/free 让 OpenRouter 在所有免费模型里自动选一个可用的。
   { id: 'openrouter-free-auto', label: 'OpenRouter · 免费自动路由（免费）', tier: 'free', provider: 'openrouter', upstream: 'openrouter/free', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 免费：自动路由' },
+  // 第 4 轮（2026-12-01，OpenRouter /api/v1/models 实时清单核实：以下 4 个当时在 :free 列表里，
+  // pricing 全 0；免费列表会轮换，未配 key 或下线时按未配置处理、自动兜底）。
+  // Nemotron 3 Ultra 550B 是当时免费档参数量最大的模型；Nano-Omni 30B Reasoning 是推理专用小模型。
+  { id: 'openrouter-nemotron-ultra-550b', label: 'OpenRouter · Nemotron 3 Ultra 550B（免费·超大）', tier: 'free', provider: 'openrouter', upstream: 'nvidia/nemotron-3-ultra-550b-a55b:free', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 免费：550B 旗舰' },
+  { id: 'openrouter-nemotron-reasoning', label: 'OpenRouter · Nemotron 推理 30B（免费·推理）', tier: 'free', provider: 'openrouter', upstream: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 免费：推理专用' },
+  { id: 'openrouter-ernie-5.5-flash', label: 'OpenRouter · 文心 5.5 Flash（免费）', tier: 'free', provider: 'openrouter', upstream: 'baidu/ernie-5.5-flash-preview:free', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 免费' },
+  { id: 'openrouter-nemotron-lightning', label: 'OpenRouter · Nemotron 3.5 Lightning（免费·极速）', tier: 'free', provider: 'openrouter', upstream: 'nvidia/nemotron-3.5-lightning:free', keyEnv: 'OPENROUTER_API_KEY', note: 'OpenRouter 免费：极速' },
   // AI Horde 文本：真正免费、无需 key（匿名 apikey "0000000000"），志愿者 GPU 池；异步提交+轮询。
   // 2026-12-01 真实端点验证：匿名提交返回 202 + 任务 id，1 分钟内完成并返回生成文本。
   // 社区小模型、质量一般、排队可能很慢，放免费档最后，只做无 key 时的最后兜底。
@@ -241,9 +429,10 @@ const MODELS = [
   { id: 'doubao-2.1-pro', label: '豆包 · 2.1 Pro（豆包高级）', tier: 'doubao', provider: 'openai-compatible', upstream: 'doubao-2.1-pro', keyEnv: 'OPENAI_API_KEY', note: '需豆包接口提供该模型' },
 ];
 
-// 默认模型：Pollinations（OPENAI_API_KEY，Railway 上已配、线上已验证能聊天）。
-// 之前默认是 MODELS[0]（Groq GPT-OSS 120B），Railway 没配 GROQ_API_KEY 时新用户
-// 一打开就发不出消息（503 缺少 GROQ_API_KEY），所以默认必须走已配置的渠道。
+// “自动”伪模型 id：用户没明确选模型（默认、或菜单里选了“自动”）时发 auto，
+// 服务端按问题自动路由（快答 / 最快 / 最强）；明确选了某个模型 id 时尊重选择、
+// 只在未配置或失败时兜底。老客户端不发 model 时也按自动处理。
+const AUTO_MODEL_ID = 'auto';
 const DEFAULT_MODEL_ID = 'pollinations-openai';
 const DEFAULT_MODEL = MODELS.find(m => m.id === DEFAULT_MODEL_ID) || MODELS[0];
 // 菜单显示用短名：去掉括号里的后缀（与前端 shortModelLabel 保持一致）。
@@ -254,10 +443,179 @@ function shortModelLabel(label) {
 // 再按 MODELS 顺序；AI Horde 文本免 key、排在免费档最后，所以只有全部 key 渠道都没配时
 // 才会落到它——无 key 的部署也能聊天（慢），而不是直接 503。
 // 只返回免费档模型，任何套餐的用户兜底都不会越档。
-function pickFallbackChatModel() {
-  const cands = MODELS.filter(m => m.tier === 'free' && !chatKeyMissing(m));
+function pickFallbackChatModel(userKeys) {
+  const cands = MODELS.filter(m => m.tier === 'free' && !chatKeyMissing(m, userKeys));
   return cands.find(m => m.id === DEFAULT_MODEL_ID) || cands[0] || null;
 }
+function configuredChatIds(userKeys) { return MODELS.filter(m => !chatKeyMissing(m, userKeys)).map(m => m.id); }
+
+// __SMART_ROUTE_START__
+// 快答 + 智能路由（2026-12-01 第 4 轮：快 + 准，对标全球 AI；免费档同样快准）。
+// 全部是纯函数（只依赖入参 + catalog），kenan-verify/test.js 从本文件提取本块直接单测。
+// 规则：
+//  - 本地快答（算术/问候/时间/身份）：0 上游调用，毫秒级回，不走任何模型；
+//  - 简单/普通问题 → 已配置的最快免费渠道（Cerebras ≈3000 tokens/秒、Groq 次之），
+//    免费和付费用户一样快；
+//  - 复杂问题（推理/长文/代码）→ 已配置的最强模型：免费档走最强免费（Qwen3 235B 等），
+//    Plus 走 Fusion / Fable 5.2 / Opus 4.8，豆包高级走豆包 2.1 Pro；
+//  - 用户明确选了非默认模型时，路由不干预（尊重选择；未配置/失败时仍走兜底链）；
+//  - 慢渠道 AI Horde 文本只放兜底链最后，正常回答绝不经过它。
+const FAST_FREE_IDS = ['cerebras-gpt-oss-120b', 'groq-gpt-oss-20b', 'groq-gpt-oss-120b', 'gemini-3-flash', 'openrouter-nemotron-lightning', 'pollinations-openai', 'cerebras-qwen3-235b', 'zhipu-glm-4.7-flash', 'agnes-3.0-flash', 'chatanywhere-gpt-4o-mini'];
+const STRONG_FREE_IDS = ['cerebras-qwen3-235b', 'openrouter-nemotron-ultra-550b', 'openrouter-nemotron-reasoning', 'groq-gpt-oss-120b', 'gemini-3-flash', 'zhipu-glm-4.7-flash', 'cerebras-gpt-oss-120b', 'pollinations-openai', 'cohere-command-a-plus', 'cohere-command-a', 'agnes-3.0-flash'];
+const STRONG_PAID_IDS = ['fusion', 'fable-5.2', 'opus-4.8', 'gpt-5.5', 'gemini-3.1-pro', 'gpt-6.1-sol', 'deepseek-v4-pro'];
+function routeShortLabel(label) {
+  return String(label || '').replace(/（.*）/g, '').replace(/\(.*\)/g, '').trim();
+}
+function fmtNum(v) {
+  if (Number.isInteger(v)) return String(v);
+  return String(Math.round(v * 1e10) / 1e10);
+}
+// 安全算术求值（调车场算法，不用 eval）：只接受数字 + - * / % ^ ( )，其余字符一律拒绝。
+function evalArithmetic(expr) {
+  const s = String(expr || '').replace(/×/g, '*').replace(/÷/g, '/').replace(/＋/g, '+').replace(/－/g, '-').replace(/＊/g, '*').replace(/／/g, '/').replace(/\s+/g, '');
+  if (!s || /[^0-9+\-*/%^().]/.test(s)) return null;
+  const toks = [];
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (/[0-9.]/.test(c)) { let j = i; while (j < s.length && /[0-9.]/.test(s[j])) j++; const num = s.slice(i, j); if ((num.match(/\./g) || []).length > 1 || num === '.') return null; toks.push({ t: 'n', v: parseFloat(num) }); i = j; }
+    else if ('+-*/%^()'.includes(c)) { toks.push({ t: 'o', v: c }); i++; }
+    else return null;
+  }
+  if (!toks.length) return null;
+  const prec = { '+': 1, '-': 1, '*': 2, '/': 2, '%': 2, '^': 3, u: 4 };
+  const out = [], ops = [];
+  let prev = null;
+  for (const tk of toks) {
+    if (tk.t === 'n') { out.push(tk.v); prev = 'n'; }
+    else if (tk.v === '(') { ops.push('('); prev = '('; }
+    else if (tk.v === ')') { let found = false; while (ops.length) { const o = ops.pop(); if (o === '(') { found = true; break; } out.push(o); } if (!found) return null; prev = ')'; }
+    else {
+      let op = tk.v;
+      if ((op === '-' || op === '+') && (prev === null || prev === '(' || prev === 'o')) { if (op === '-') op = 'u'; else continue; }
+      while (ops.length) { const top = ops[ops.length - 1]; if (top === '(') break; if ((prec[top] > prec[op]) || (prec[top] === prec[op] && op !== '^' && op !== 'u')) out.push(ops.pop()); else break; }
+      ops.push(op); prev = 'o';
+    }
+  }
+  while (ops.length) { const o = ops.pop(); if (o === '(') return null; out.push(o); }
+  const st = [];
+  for (const x of out) {
+    if (typeof x === 'number') st.push(x);
+    else if (x === 'u') { if (!st.length) return null; st.push(-st.pop()); }
+    else {
+      if (st.length < 2) return null;
+      const b = st.pop(), a = st.pop();
+      let r;
+      if (x === '+') r = a + b; else if (x === '-') r = a - b; else if (x === '*') r = a * b;
+      else if (x === '/') { if (b === 0) return null; r = a / b; }
+      else if (x === '%') { if (b === 0) return null; r = a % b; }
+      else if (x === '^') r = Math.pow(a, b); else return null;
+      if (!Number.isFinite(r)) return null;
+      st.push(r);
+    }
+  }
+  if (st.length !== 1) return null;
+  const v = st[0];
+  if (!Number.isFinite(v) || Math.abs(v) > 1e15) return null;
+  return v;
+}
+// 本地快答：算术 / 问候 / 时间日期 / 身份。命中返回回答文本，否则返回 null（走模型）。
+function fastAnswer(text) {
+  const raw = String(text || '').trim();
+  if (!raw || raw.length > 120) return null;
+  let expr = raw.replace(/[？?。!！~～]+$/g, '').trim();
+  expr = expr.replace(/^(请问|请帮我算(一下)?|帮我算(一下)?|计算|算一下|求)\s*/, '');
+  expr = expr.replace(/(等于几|等于多少|是多少|得多少|等于|是几|是多少呀)$/, '');
+  let m = expr.match(/^(\d+(?:\.\d+)?)\s*的\s*(\d+(?:\.\d+)?)\s*次方$/);
+  if (m) { const v = Math.pow(parseFloat(m[1]), parseFloat(m[2])); if (Number.isFinite(v) && Math.abs(v) <= 1e15) return `${m[1]}的${m[2]}次方等于 ${fmtNum(v)}。`; return null; }
+  m = expr.match(/^根号\s*(\d+(?:\.\d+)?)$/);
+  if (m) { const v = Math.sqrt(parseFloat(m[1])); if (Number.isFinite(v)) return `根号${m[1]}等于 ${fmtNum(v)}。`; return null; }
+  if (/^[0-9+\-*/%^().×÷＋－＊／\s]+$/.test(expr) && /\d/.test(expr) && /[+\-*/%^×÷]/.test(expr)) {
+    const v = evalArithmetic(expr);
+    if (v !== null) return `${expr.replace(/\s+/g, '')} = ${fmtNum(v)}`;
+  }
+  if (/^(你好|您好|hello|hi|hey|嗨|哈喽|早上好|上午好|中午好|下午好|晚上好|在吗|在么|在不在|你好呀|您好呀)[!！。~～]?$/i.test(raw)) {
+    if (/早上好/.test(raw)) return '早上好！我是柯南AI，今天有什么可以帮你的？';
+    if (/晚上好/.test(raw)) return '晚上好！我是柯南AI，有什么可以帮你的？';
+    return '你好！我是柯南AI，可以聊天、生成图片和视频，有什么可以帮你的？';
+  }
+  if (/^(谢谢|感谢|谢啦|多谢)[!！。~～]?$/.test(raw)) return '不客气！还有什么可以帮你的吗？';
+  if (/^(再见|拜拜|拜|回见)[!！。~～]?$/.test(raw)) return '再见！随时回来找我聊天。';
+  const now = new Date();
+  const tz = 'Asia/Shanghai';
+  if (/现在.*(几点|时间|几点了)/.test(raw)) {
+    const t = new Intl.DateTimeFormat('zh-CN', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false }).format(now);
+    const d = new Intl.DateTimeFormat('zh-CN', { timeZone: tz, year: 'numeric', month: 'numeric', day: 'numeric' }).format(now);
+    return `现在是北京时间 ${d} ${t}。`;
+  }
+  if (/今天.*(星期几|周几)/.test(raw)) {
+    const w = new Intl.DateTimeFormat('zh-CN', { timeZone: tz, weekday: 'long' }).format(now);
+    return `今天是${w}。`;
+  }
+  if (/今天.*(几号|日期|几月几号)/.test(raw)) {
+    const d = new Intl.DateTimeFormat('zh-CN', { timeZone: tz, year: 'numeric', month: 'long', day: 'numeric' }).format(now);
+    return `今天是 ${d}。`;
+  }
+  if (/^(你是谁|你叫什么(名字)?|你是什么(模型|ai|AI)?|介绍一下你自己)$/.test(raw)) return '我是柯南AI，一个 AI 助手，可以聊天、生成图片和视频。有什么可以帮你的？';
+  return null;
+}
+const COMPLEX_RES = [
+  /```/, /\b(function|def |class |import |export |SELECT|INSERT|UPDATE|DELETE|CREATE TABLE)\b/i,
+  /写.{0,10}(代码|函数|程序|脚本)|写(一首|一篇|小说|文章|段代码)/, /证明|推导|推理|解方程|数学题|微积分|求导|求解/,
+  /分析(一下)?|比较(一下)?|对比|为什么|怎么实现|如何实现|架构|算法|递归|正则表达式/,
+  /写(一份|个)?(报告|方案|计划|总结|论文|简历)/, /翻译(下面|这段|以下)?/,
+  /长文|详细(解释|说明|介绍)|逐步|分步骤/,
+];
+// 问题复杂度：simple（快答/简短）/ normal / complex（推理、长文、代码）。
+function classifyQuestion(text) {
+  const s = String(text || '').trim();
+  if (!s) return 'normal';
+  if (fastAnswer(s) !== null) return 'simple';
+  if (s.length > 300) return 'complex';
+  if (COMPLEX_RES.some(re => re.test(s))) return 'complex';
+  if (s.length <= 40) return 'simple';
+  return 'normal';
+}
+// 聊天兜底顺序（纯函数）：首选优先；同档强模型其次；再按速度排免费；AI Horde 文本永远最后。
+// 只含“已配置且套餐可用”的模型；返回模型对象数组（按 catalog 查找）。
+function chatFallbackOrder(preferred, plan, configuredIds, catalog) {
+  const rank = { free: 0, plus: 1, doubao: 2 };
+  const tierOf = id => (catalog.find(m => m.id === id) || {}).tier;
+  const ok = id => configuredIds.includes(id) && rank[tierOf(id)] <= rank[plan];
+  const out = [];
+  const push = id => { if (id && id !== 'horde-text' && ok(id) && !out.includes(id)) out.push(id); };
+  push(preferred && preferred.id);
+  if ((preferred && preferred.tier !== 'free') || plan !== 'free') { for (const id of STRONG_PAID_IDS) push(id); }
+  if (plan === 'doubao') push('doubao-2.1-pro');
+  for (const id of FAST_FREE_IDS) push(id);
+  for (const m of catalog) if (m.tier === 'free') push(m.id);
+  for (const m of catalog) if (m.tier !== 'free') push(m.id);
+  // AI Horde 文本永远放最后——除非用户明确选的就是它，那它就是首选。
+  if (preferred && preferred.id === 'horde-text' && configuredIds.includes('horde-text')) out.unshift('horde-text');
+  else if (configuredIds.includes('horde-text') && rank.free <= rank[plan]) out.push('horde-text');
+  return out.map(id => catalog.find(m => m.id === id)).filter(Boolean);
+}
+// 智能路由（纯函数）：requestedId 是用户当前选的模型 id，defaultId 是默认（自动）档。
+// 返回 { kind: 'fast', text }（本地快答）/ { kind: 'model', modelId }（尊重选择或无更优）/
+// { kind: 'routed', modelId, routeNote }（自动换了更快/更强的模型，routeNote 展示给用户）。
+function routeChatModel(requestedId, text, plan, configuredIds, catalog, defaultId) {
+  const fast = fastAnswer(text);
+  if (fast !== null) return { kind: 'fast', text: fast };
+  if (requestedId !== defaultId) return { kind: 'model', modelId: requestedId };
+  const labelOf = id => routeShortLabel((catalog.find(m => m.id === id) || {}).label || id);
+  const firstConfigured = ids => ids.find(id => configuredIds.includes(id)) || null;
+  if (classifyQuestion(text) === 'complex') {
+    const strong = plan === 'doubao' ? firstConfigured(['doubao-2.1-pro', ...STRONG_PAID_IDS])
+      : plan === 'plus' ? firstConfigured(STRONG_PAID_IDS)
+      : firstConfigured(STRONG_FREE_IDS);
+    if (strong && strong !== requestedId) return { kind: 'routed', modelId: strong, routeNote: `问题较复杂，已自动选用推理更强的「${labelOf(strong)}」回答。` };
+    if (strong) return { kind: 'model', modelId: strong };
+  }
+  const fastModel = firstConfigured(FAST_FREE_IDS);
+  if (fastModel && fastModel !== requestedId) return { kind: 'routed', modelId: fastModel, routeNote: `已自动选用最快的「${labelOf(fastModel)}」回答。` };
+  return { kind: 'model', modelId: requestedId };
+}
+// __SMART_ROUTE_END__
 
 // ---- 图片模型：免费 Flux（Pollinations 免 key 可用）；Plus 走 Seedream / Nano Banana（需付费余额）----
 const IMAGE_MODELS = [
@@ -271,6 +629,33 @@ const IMAGE_MODELS = [
   { id: 'seedream', label: 'Seedream（Plus）', tier: 'plus', provider: 'pollinations', upstream: 'seedream', keyEnv: 'POLLINATIONS_API_KEY', note: '需 Pollinations 付费余额' },
   { id: 'nanobanana', label: 'Nano Banana（Plus）', tier: 'plus', provider: 'pollinations', upstream: 'nanobanana', keyEnv: 'POLLINATIONS_API_KEY', note: '需 Pollinations 付费余额' },
 ];
+// 图片渠道是否已配置：flux（Pollinations 免 key Classic）和 horde-sd（AI Horde 免 key）
+// 永远算已配置；其余按 keyEnv / Cloudflare 账号判断。与 /api/health 的 image_configured
+// 用同一份逻辑，别各写一份（之前 health 里是内联三元表达式，容易改漏）。
+function imageModelConfigured(im) {
+  if (im.id === 'flux' || im.id === 'horde-sd') return true;
+  if (im.provider === 'cloudflare') return !!(process.env.CLOUDFLARE_API_TOKEN && process.env.CLOUDFLARE_ACCOUNT_ID);
+  if (im.keyEnv) return !!process.env[im.keyEnv];
+  return true;
+}
+// 图片兜底顺序（2026-12-01：Pollinations 免费 Classic 经常 503 限流 / 402 额度用完，
+// 不能失败就直接报错）：用户选的优先；然后 Pollinations Flux → AI Horde（免 key）→
+// Agnes（有 key 时）→ 其他已配渠道（Cloudflare、智谱）；Plus/豆包用户再加 Seedream/Nano Banana。
+// 只返回“已配置且用户套餐可用”的渠道；分层和月度额度逻辑不动，仍由 /api/image 统一校验。
+function imageFallbackOrder(preferred, plan) {
+  const rank = { free: 0, plus: 1, doubao: 2 };
+  const ordered = [];
+  const push = m => { if (m && !ordered.includes(m) && rank[m.tier] <= rank[plan] && imageModelConfigured(m)) ordered.push(m); };
+  const byId = id => IMAGE_MODELS.find(m => m.id === id);
+  push(preferred);
+  push(byId('flux'));
+  push(byId('horde-sd'));
+  push(byId('agnes-image'));
+  push(byId('cf-flux'));
+  push(byId('cogview-3-flash'));
+  for (const m of IMAGE_MODELS) push(m);
+  return ordered;
+}
 
 // ---- 视频渠道：只接“真能出逼真会动视频”的模型（Wan / LTX / Veo / Kling / Seedance / MiniMax，
 // 带原生动作，带声音的优先）。幻灯片、拼帧、图片平移一律不算视频，不接。
@@ -298,60 +683,67 @@ const VIDEO_CHANNELS = [
 // 每个模型自带 keyEnv；没配 key 就返回 503 NOT_CONFIGURED 并点名缺哪个环境变量。
 // base URL 都可用环境变量覆盖（方便本地用桩验证，也方便以后换自建网关）。
 // 返回 { text, thinking }；上游失败时把状态码和错误原样带回，不编造回答。
-function chatKeyMissing(model) {
-  if (model.keyEnv && !process.env[model.keyEnv]) return model.keyEnv;
+function chatKeyMissing(model, userKeys) {
+  if (model.keyEnv && !envKey(model.keyEnv, userKeys)) return model.keyEnv;
   if (model.provider === 'openai-compatible' && !process.env.OPENAI_BASE_URL) return 'OPENAI_BASE_URL';
-  if (model.provider === 'cloudflare' && !process.env.CLOUDFLARE_ACCOUNT_ID) return 'CLOUDFLARE_ACCOUNT_ID';
+  if (model.provider === 'cloudflare' && !process.env.CLOUDFLARE_ACCOUNT_ID) return 'CLOUDFLARE_ACCOUNT_ID'; // 账号 ID 只能站长配，用户 key 只有 token 顶不上
   return null;
 }
-async function postJson(url, headers, body, ms = 60000) {
-  const r = await fetchWithTimeout(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) }, ms);
+// 单次聊天尝试超时（毫秒）：超过即视为失败、换下一个渠道兜底；
+// 环境变量 CHAT_ATTEMPT_TIMEOUT_MS 可调，默认 60000（与之前 postJson 默认一致）。
+function chatAttemptTimeoutMs() { return Number(process.env.CHAT_ATTEMPT_TIMEOUT_MS || 60000); }
+async function postJson(url, headers, body, ms, signal) {
+  const r = await fetchWithTimeout(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), ...(signal ? { signal } : {}) }, ms === undefined ? chatAttemptTimeoutMs() : ms);
   const j = await r.json().catch(() => ({}));
   return { r, j };
 }
-async function callLLM(model, messages, thinking) {
-  const sys = [{ role: 'system', content: thinking === 'ultra'
+// system prompt：思考强度 + 个性化（昵称/自定义指令/记忆），流式与整段共用同一份。
+function buildSystemPrompt(thinking, persona = '') {
+  return (thinking === 'ultra'
     ? '你是一个推理能力很强的 AI 助手。回答前先分步深度思考，思考过程用简短中文写在 <thinking> 里，再给出准确、完整、有条理的答案。'
-    : '你是一个有帮助的 AI 助手，回答准确简洁。' }];
+    : '你是一个有帮助的 AI 助手，回答准确简洁。') + (persona ? '\n' + persona : '');
+}
+async function callLLM(model, messages, thinking, persona = '', opts = {}) {
+  const sys = [{ role: 'system', content: buildSystemPrompt(thinking, persona) }];
   const body = [...sys, ...messages];
-  const missing = chatKeyMissing(model);
-  if (missing) return { status: 503, error: 'NOT_CONFIGURED', message: `该模型未配置：缺少 ${missing}（见 .env.example）。` };
+  const missing = chatKeyMissing(model, opts.userKeys);
+  if (missing) return { status: 503, error: 'NOT_CONFIGURED', message: `该模型未配置：缺少 ${missing}（见 .env.example，或在设置 → 安全凭证存储里填你自己的免费 key）。` };
   const provider = model.provider;
   if (provider === 'groq') {
     const base = (process.env.GROQ_BASE_URL || 'https://api.groq.com').replace(/\/$/, '');
-    const { r, j } = await postJson(`${base}/openai/v1/chat/completions`, { Authorization: `Bearer ${process.env.GROQ_API_KEY}` }, { model: model.upstream, messages: body, temperature: 0.7 });
+    const { r, j } = await postJson(`${base}/openai/v1/chat/completions`, { Authorization: `Bearer ${envKey('GROQ_API_KEY', opts.userKeys)}` }, { model: model.upstream, messages: body, temperature: 0.7 }, undefined, opts.signal);
     if (!r.ok) return { status: r.status, error: 'UPSTREAM_ERROR', message: j?.error?.message || `Groq 返回 ${r.status}` };
     return { status: 200, text: j.choices?.[0]?.message?.content || '', thinking: j.choices?.[0]?.message?.reasoning_content || '' };
   }
   if (provider === 'gemini') {
     const base = (process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
     const contents = body.filter(x => x.role !== 'system').map(x => ({ role: x.role === 'assistant' ? 'model' : 'user', parts: [{ text: x.content }] }));
-    const { r, j } = await postJson(`${base}/v1beta/models/${model.upstream}:generateContent?key=${process.env.GEMINI_API_KEY}`, {}, { contents, systemInstruction: { parts: [{ text: body[0].content }] } });
+    const { r, j } = await postJson(`${base}/v1beta/models/${model.upstream}:generateContent?key=${envKey('GEMINI_API_KEY', opts.userKeys)}`, {}, { contents, systemInstruction: { parts: [{ text: body[0].content }] } }, undefined, opts.signal);
     if (!r.ok) return { status: r.status, error: 'UPSTREAM_ERROR', message: j?.error?.message || `Gemini 返回 ${r.status}` };
     return { status: 200, text: j.candidates?.[0]?.content?.parts?.map(p => p.text).join('') || '', thinking: '' };
   }
   if (provider === 'openrouter') {
     const base = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai').replace(/\/$/, '');
-    const { r, j } = await postJson(`${base}/api/v1/chat/completions`, { Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`, 'X-Title': 'KenanAI' }, { model: model.upstream, messages: body, temperature: 0.7 });
+    const { r, j } = await postJson(`${base}/api/v1/chat/completions`, { Authorization: `Bearer ${envKey('OPENROUTER_API_KEY', opts.userKeys)}`, 'X-Title': 'KenanAI' }, { model: model.upstream, messages: body, temperature: 0.7 }, undefined, opts.signal);
     if (!r.ok) return { status: r.status, error: 'UPSTREAM_ERROR', message: j?.error?.message || `OpenRouter 返回 ${r.status}` };
     return { status: 200, text: j.choices?.[0]?.message?.content || '', thinking: j.choices?.[0]?.message?.reasoning_content || '' };
   }
   if (provider === 'deepseek') {
     const base = (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/$/, '');
-    const { r, j } = await postJson(`${base}/chat/completions`, { Authorization: `Bearer ${process.env.DEEPSEEK_API_KEY}` }, { model: model.upstream, messages: body, temperature: 0.7 });
+    const { r, j } = await postJson(`${base}/chat/completions`, { Authorization: `Bearer ${envKey('DEEPSEEK_API_KEY', opts.userKeys)}` }, { model: model.upstream, messages: body, temperature: 0.7 }, undefined, opts.signal);
     if (!r.ok) return { status: r.status, error: 'UPSTREAM_ERROR', message: j?.error?.message || `DeepSeek 返回 ${r.status}` };
     return { status: 200, text: j.choices?.[0]?.message?.content || '', thinking: j.choices?.[0]?.message?.reasoning_content || '' };
   }
   if (provider === 'cloudflare') {
     // Cloudflare Workers AI 的 OpenAI 兼容端点：https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions。
     const base = (process.env.CLOUDFLARE_BASE_URL || `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}`).replace(/\/$/, '');
-    const { r, j } = await postJson(`${base}/ai/v1/chat/completions`, { Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` }, { model: model.upstream, messages: body, temperature: 0.7 });
+    const { r, j } = await postJson(`${base}/ai/v1/chat/completions`, { Authorization: `Bearer ${envKey('CLOUDFLARE_API_TOKEN', opts.userKeys)}` }, { model: model.upstream, messages: body, temperature: 0.7 }, undefined, opts.signal);
     if (!r.ok) return { status: r.status, error: 'UPSTREAM_ERROR', message: j?.error?.message || j?.errors?.[0]?.message || `Cloudflare 返回 ${r.status}` };
     return { status: 200, text: j.choices?.[0]?.message?.content || '', thinking: j.choices?.[0]?.message?.reasoning_content || '' };
   }
   if (provider === 'openai-compatible') {
     const base = process.env.OPENAI_BASE_URL.replace(/\/$/, '');
-    const { r, j } = await postJson(`${base}/chat/completions`, { Authorization: `Bearer ${process.env.OPENAI_API_KEY}` }, { model: model.upstream, messages: body, temperature: 0.7 });
+    const { r, j } = await postJson(`${base}/chat/completions`, { Authorization: `Bearer ${envKey('OPENAI_API_KEY', opts.userKeys)}` }, { model: model.upstream, messages: body, temperature: 0.7 }, undefined, opts.signal);
     if (!r.ok) return { status: r.status, error: 'UPSTREAM_ERROR', message: j?.error?.message || `上游返回 ${r.status}` };
     return { status: 200, text: j.choices?.[0]?.message?.content || '', thinking: '' };
   }
@@ -389,12 +781,262 @@ async function callLLM(model, messages, thinking) {
   const compat = OPENAI_COMPAT_PROVIDERS[provider];
   if (compat) {
     const base = (process.env[compat.baseEnv] || compat.base).replace(/\/$/, '');
-    const headers = compat.keyEnv ? { Authorization: `Bearer ${process.env[compat.keyEnv]}` } : {};
-    const { r, j } = await postJson(`${base}/chat/completions`, headers, { model: model.upstream, messages: body, temperature: 0.7 });
+    const headers = compat.keyEnv ? { Authorization: `Bearer ${envKey(compat.keyEnv, opts.userKeys)}` } : {};
+    const { r, j } = await postJson(`${base}/chat/completions`, headers, { model: model.upstream, messages: body, temperature: 0.7 }, undefined, opts.signal);
     if (!r.ok) return { status: r.status, error: 'UPSTREAM_ERROR', message: j?.error?.message || `${compat.label} 返回 ${r.status}` };
     return { status: 200, text: j.choices?.[0]?.message?.content || '', thinking: j.choices?.[0]?.message?.reasoning_content || '' };
   }
   return { status: 503, error: 'NOT_CONFIGURED', message: '该模型未配置：未知的 provider。' };
+}
+
+// ---- 流式聊天（SSE）：边生成边回，前端逐字显示 ----
+// OpenAI 兼容渠道（Groq / OpenRouter / DeepSeek / Pollinations / Cerebras / NVIDIA /
+// ChatAnywhere / Cohere / Agnes / Zhipu / SiliconFlow / glhf / SambaNova / Cloudflare）
+// 走 stream:true 的 SSE；Gemini 走 :streamGenerateContent；AI Horde 是异步任务，
+// 没有流式接口——走整段 callLLM 再一次性当作一个 delta 发出。
+// 返回 { status: 200, text, thinking }；上游失败返回 { status, error, message }（与 callLLM 同形）。
+// opts.signal 被 abort 时返回 { status: 0, error: 'ABORTED' }（对冲竞速取消落选者用）。
+// 超时：首 token 默认 20 秒、整流默认 120 秒（CHAT_STREAM_FIRST_TOKEN_MS / CHAT_STREAM_TIMEOUT_MS）。
+function openaiChatTarget(model, userKeys) {
+  const provider = model.provider;
+  if (provider === 'groq') return { url: `${(process.env.GROQ_BASE_URL || 'https://api.groq.com').replace(/\/$/, '')}/openai/v1/chat/completions`, headers: { Authorization: `Bearer ${envKey('GROQ_API_KEY', userKeys)}` } };
+  if (provider === 'openrouter') return { url: `${(process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai').replace(/\/$/, '')}/api/v1/chat/completions`, headers: { Authorization: `Bearer ${envKey('OPENROUTER_API_KEY', userKeys)}`, 'X-Title': 'KenanAI' } };
+  if (provider === 'deepseek') return { url: `${(process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/$/, '')}/chat/completions`, headers: { Authorization: `Bearer ${envKey('DEEPSEEK_API_KEY', userKeys)}` } };
+  if (provider === 'cloudflare') return { url: `${(process.env.CLOUDFLARE_BASE_URL || `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}`).replace(/\/$/, '')}/ai/v1/chat/completions`, headers: { Authorization: `Bearer ${envKey('CLOUDFLARE_API_TOKEN', userKeys)}` } };
+  if (provider === 'openai-compatible') return { url: `${process.env.OPENAI_BASE_URL.replace(/\/$/, '')}/chat/completions`, headers: { Authorization: `Bearer ${envKey('OPENAI_API_KEY', userKeys)}` } };
+  const compat = OPENAI_COMPAT_PROVIDERS[provider];
+  if (compat) {
+    const base = (process.env[compat.baseEnv] || compat.base).replace(/\/$/, '');
+    return { url: `${base}/chat/completions`, headers: compat.keyEnv ? { Authorization: `Bearer ${envKey(compat.keyEnv, userKeys)}` } : {} };
+  }
+  return null;
+}
+async function readSseStream(res, onDelta) {
+  // 读 SSE：data: {...} 行；[DONE] 结束；返回 { text, thinking, gotAny }。
+  // onDelta(textChunk) 每收到内容增量调一次；reasoning_content 累进 thinking。
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '', text = '', thinking = '', gotAny = false;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim(); buf = buf.slice(idx + 1);
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (data === '[DONE]') return { text, thinking, gotAny };
+        let ev; try { ev = JSON.parse(data); } catch { continue; }
+        const delta = ev.choices?.[0]?.delta;
+        if (delta?.content) { text += delta.content; gotAny = true; onDelta && onDelta(delta.content); }
+        if (delta?.reasoning_content) thinking += delta.reasoning_content;
+        // Gemini streamGenerateContent 形态：candidates[0].content.parts[].text
+        const parts = ev.candidates?.[0]?.content?.parts;
+        if (parts) { const t = parts.map(p => p.text || '').join(''); if (t) { text += t; gotAny = true; onDelta && onDelta(t); } }
+      }
+    }
+  } finally { try { reader.releaseLock(); } catch {} }
+  return { text, thinking, gotAny };
+}
+function abortedResult(opts) {
+  return opts?.signal?.aborted ? { status: 0, error: 'ABORTED', message: '已取消' } : { status: 502, error: 'STREAM_TIMEOUT', message: '流式输出超时（上游迟迟不回），已自动换渠道重试。' };
+}
+async function callLLMStream(model, messages, thinking, persona = '', onDelta = null, opts = {}) {
+  const sysText = buildSystemPrompt(thinking, persona);
+  const body = [{ role: 'system', content: sysText }, ...messages];
+  const missing = chatKeyMissing(model, opts.userKeys);
+  if (missing) return { status: 503, error: 'NOT_CONFIGURED', message: `该模型未配置：缺少 ${missing}（见 .env.example，或在设置 → 安全凭证存储里填你自己的免费 key）。` };
+  const provider = model.provider;
+  if (provider === 'horde-text') {
+    // 没有流式接口：整段拿到后一次性发出（前端仍走同一条流式渲染路径）。
+    const r = await callLLM(model, messages, thinking, persona, opts);
+    if (r.status === 200 && r.text && onDelta) onDelta(r.text);
+    return r;
+  }
+  const firstMs = Number(process.env.CHAT_STREAM_FIRST_TOKEN_MS || 20000);
+  const totalMs = Number(process.env.CHAT_STREAM_TIMEOUT_MS || 120000);
+  const ac = new AbortController();
+  const to = setTimeout(() => ac.abort(new Error('stream timeout')), totalMs);
+  let firstTo = setTimeout(() => ac.abort(new Error('first token timeout')), firstMs);
+  const clearFirst = () => { if (firstTo) { clearTimeout(firstTo); firstTo = null; } };
+  const onExt = () => ac.abort(opts.signal?.reason || new Error('aborted'));
+  if (opts.signal) { if (opts.signal.aborted) ac.abort(opts.signal.reason); else opts.signal.addEventListener('abort', onExt, { once: true }); }
+  try {
+    if (provider === 'gemini') {
+      const base = (process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
+      const contents = body.filter(x => x.role !== 'system').map(x => ({ role: x.role === 'assistant' ? 'model' : 'user', parts: [{ text: x.content }] }));
+      let r;
+      try {
+        r = await fetch(`${base}/v1beta/models/${model.upstream}:streamGenerateContent?alt=sse&key=${envKey('GEMINI_API_KEY', opts.userKeys)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents, systemInstruction: { parts: [{ text: sysText }] } }), signal: ac.signal });
+      } catch (e) {
+        if (opts.signal?.aborted || ac.signal.aborted) return abortedResult(opts);
+        throw e;
+      }
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        // 流式端点不可用时退回整段接口（不直接报错）
+        const whole = await callLLM(model, messages, thinking, persona, opts);
+        if (whole.status === 200 && whole.text && onDelta) onDelta(whole.text);
+        return whole.status === 200 ? whole : { status: r.status, error: 'UPSTREAM_ERROR', message: j?.error?.message || `Gemini 返回 ${r.status}` };
+      }
+      const out = await readSseStream(r, d => { clearFirst(); onDelta && onDelta(d); });
+      if (!out.gotAny) { // 空流：退回整段
+        const whole = await callLLM(model, messages, thinking, persona, opts);
+        if (whole.status === 200 && whole.text && onDelta) onDelta(whole.text);
+        return whole;
+      }
+      return { status: 200, text: out.text, thinking: out.thinking };
+    }
+    const target = openaiChatTarget(model, opts.userKeys);
+    if (!target) return { status: 503, error: 'NOT_CONFIGURED', message: '该模型未配置：未知的 provider。' };
+    let r;
+    try {
+      r = await fetch(target.url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...target.headers }, body: JSON.stringify({ model: model.upstream, messages: body, temperature: 0.7, stream: true }), signal: ac.signal });
+    } catch (e) {
+      if (opts.signal?.aborted || ac.signal.aborted) return abortedResult(opts);
+      throw e;
+    }
+    if (!r.ok) {
+      const j = await r.json().catch(() => ({}));
+      return { status: r.status, error: 'UPSTREAM_ERROR', message: j?.error?.message || `${model.provider} 返回 ${r.status}` };
+    }
+    const ct = r.headers.get('content-type') || '';
+    if (!ct.includes('text/event-stream')) {
+      // 上游没给 SSE（有的网关会忽略 stream:true 直接回整段 JSON）：按整段解析再一次性发出
+      const j = await r.json().catch(() => ({}));
+      const text = j.choices?.[0]?.message?.content || '';
+      if (text && onDelta) onDelta(text);
+      return { status: 200, text, thinking: j.choices?.[0]?.message?.reasoning_content || '' };
+    }
+    const out = await readSseStream(r, d => { clearFirst(); onDelta && onDelta(d); });
+    if (!out.gotAny) return { status: 502, error: 'UPSTREAM_ERROR', message: `${model.provider} 流式返回为空。` };
+    return { status: 200, text: out.text, thinking: out.thinking };
+  } catch (e) {
+    if (opts.signal?.aborted) return { status: 0, error: 'ABORTED', message: '已取消' };
+    if (ac.signal.aborted) return { status: 502, error: 'STREAM_TIMEOUT', message: '流式输出超时（上游迟迟不回），已自动换渠道重试。' };
+    return { status: 502, error: 'UPSTREAM_ERROR', message: String(e?.message || e).slice(0, 200) };
+  } finally {
+    clearTimeout(to); clearFirst();
+    if (opts.signal) opts.signal.removeEventListener('abort', onExt);
+  }
+}
+// ---- 联网搜索（RAG-lite）：问题涉及“最新/今天/新闻/价格”等时效信息时，
+// 先查公开免费搜索（DuckDuckGo 公开 HTML + 维基百科摘要，免 key），把结果摘要
+// 拼进 system prompt 再让模型回答；查不到或超时就静默跳过（不阻塞、不报错）。
+// 上游地址可用环境变量覆盖（DDG_BASE_URL / WIKI_BASE_URL），方便本地用桩验证。
+function needsWebSearch(text) {
+  const s = String(text || '');
+  if (s.length > 500) return false;
+  return /最新|今天|昨日|昨天|明天|现在|目前|新闻|头条|热搜|股价|股票|汇率|天气|气温|比分|比赛|谁赢|2026|2025|今年|去年|本周|本月|实时|价格|多少钱|票房|油价|金价|发布|官宣|开售/.test(s);
+}
+function stripTags(html) {
+  return String(html || '').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
+}
+async function webSearchSnippets(query) {
+  const q = String(query || '').trim().slice(0, 200);
+  if (!q) return '';
+  const out = [];
+  try {
+    const ddgBase = (process.env.DDG_BASE_URL || 'https://html.duckduckgo.com').replace(/\/$/, '');
+    const r = await fetchWithTimeout(`${ddgBase}/html/?q=${encodeURIComponent(q)}`, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36', 'Accept-Language': 'zh-CN,zh;q=0.9' } }, Number(process.env.WEB_SEARCH_TIMEOUT_MS || 8000));
+    if (r.ok) {
+      const html = await r.text();
+      const titles = [...html.matchAll(/result__a[^>]*>(.*?)<\/a>/gs)].map(m => stripTags(m[1]));
+      const snips = [...html.matchAll(/result__snippet[^>]*>(.*?)<\/a>/gs)].map(m => stripTags(m[1]));
+      for (let i = 0; i < Math.min(5, titles.length); i++) {
+        if (titles[i]) out.push(`- ${titles[i]}${snips[i] ? '：' + snips[i] : ''}`);
+      }
+    }
+  } catch {}
+  if (!out.length) {
+    // DDG 没结果时退回维基百科摘要（中文优先）
+    try {
+      const wikiBase = (process.env.WIKI_BASE_URL || 'https://zh.wikipedia.org').replace(/\/$/, '');
+      const r = await fetchWithTimeout(`${wikiBase}/api/rest_v1/page/summary/${encodeURIComponent(q)}`, {}, Number(process.env.WEB_SEARCH_TIMEOUT_MS || 8000));
+      if (r.ok) {
+        const j = await r.json().catch(() => ({}));
+        if (j.extract) out.push(`- ${j.title || q}：${String(j.extract).slice(0, 400)}`);
+      }
+    } catch {}
+  }
+  return out.join('\n').slice(0, 2000);
+}
+// 复杂问题评审择优（多模型并行 + 评审）：自动档的复杂问题，先并行调最强的两个已配置模型，
+// 再用最快的模型当评审二选一；评审失败/超时就取第一个成功的；全程有超时保护，
+// 任一步失败都回落到普通兜底链（不直接报错）。env COMPLEX_JUDGE=0 可关闭。
+function strongModelsForPlan(plan, configuredIds) {
+  const list = plan === 'doubao' ? ['doubao-2.1-pro', ...STRONG_PAID_IDS] : plan === 'plus' ? STRONG_PAID_IDS : STRONG_FREE_IDS;
+  return list.map(id => MODELS.find(m => m.id === id)).filter(m => m && configuredIds.includes(m.id));
+}
+async function judgePick(question, aText, bText, judgeModel, userKeys) {
+  const prompt = `下面是同一个问题的两个回答，请选出更好的一个。只回答一个字母 A 或 B，不要解释。\n问题：${String(question).slice(0, 1000)}\n回答 A：${String(aText || '').slice(0, 1500)}\n回答 B：${String(bText || '').slice(0, 1500)}`;
+  try {
+    const r = await Promise.race([
+      callLLM(judgeModel, [{ role: 'user', content: prompt }], 'low', '', { userKeys }),
+      sleep(20000).then(() => null),
+    ]);
+    if (!r || r.status !== 200) return null;
+    const t = String(r.text || '').trim();
+    if (/^\s*A\b/.test(t) || (/选.?A/.test(t) && !/选.?B/.test(t))) return 'A';
+    if (/^\s*B\b/.test(t) || (/选.?B/.test(t) && !/选.?A/.test(t))) return 'B';
+    return null;
+  } catch { return null; }
+}
+async function answerComplexWithJudge(question, messages, thinking, persona, plan, configuredIds, userKeys) {
+  if (process.env.COMPLEX_JUDGE === '0') return null;
+  const cands = strongModelsForPlan(plan, configuredIds).slice(0, 2);
+  if (cands.length < 2) return null;
+  const timeoutMs = chatAttemptTimeoutMs();
+  const run = m => Promise.race([
+    callLLM(m, messages, thinking, persona, { userKeys }).catch(() => null),
+    sleep(timeoutMs).then(() => null),
+  ]);
+  let settled;
+  try {
+    settled = await Promise.race([
+      Promise.allSettled(cands.map(run)),
+      sleep(60000).then(() => null),
+    ]);
+  } catch { return null; }
+  if (!settled) return null;
+  const ok = settled.map((s, i) => ({ i, v: s.status === 'fulfilled' ? s.value : null })).filter(x => x.v && x.v.status === 200);
+  if (!ok.length) return null;
+  if (ok.length === 1) return { ok: true, text: ok[0].v.text, thinking: ok[0].v.thinking || '', model: cands[ok[0].i], judged: false };
+  // 两个都成功：评审二选一（评审模型是最快已配置渠道）
+  const judgeModel = FAST_FREE_IDS.map(id => MODELS.find(m => m.id === id)).find(m => m && configuredIds.includes(m.id)) || cands[0];
+  const pick = await judgePick(question, ok[0].v.text, ok[1].v.text, judgeModel, userKeys);
+  const win = pick === 'B' ? ok[1] : ok[0];
+  return { ok: true, text: win.v.text, thinking: win.v.thinking || '', model: cands[win.i], judged: true };
+}
+// 对冲竞速（hedged requests）：自动快路径上，最快的两个已配置渠道同时跑
+// （第二个晚 CHAT_HEDGE_MS 默认 800ms 启动），谁先成功用谁，落选者立即取消。
+// 正常回答只在“第一个慢时”才多花一次调用，不让单个慢渠道拖慢整句回答；AI Horde 不参与对冲。
+async function hedgedCall(models, messages, thinking, persona = '', userKeys) {
+  const hedgeMs = Number(process.env.CHAT_HEDGE_MS || 800);
+  const acs = models.map(() => new AbortController());
+  let done = false;
+  const jobs = models.map((m, i) => (async () => {
+    if (i > 0) await sleep(hedgeMs * i);
+    if (done) return null;
+    const r = await callLLMStream(m, messages, thinking, persona, null, { signal: acs[i].signal, userKeys }).catch(e => ({ status: 0, error: 'ABORTED', message: String(e?.message || e) }));
+    return { model: m, r };
+  })());
+  const wrapped = jobs.map((p, i) => p.then(out => {
+    if (out && out.r && out.r.status === 200 && !done) {
+      done = true;
+      acs.forEach((c, j) => { if (j !== i) c.abort(); });
+      return out;
+    }
+    return new Promise(() => {});
+  }));
+  const win = await Promise.race([...wrapped, Promise.allSettled(jobs).then(() => null)]);
+  if (win) return { status: 200, text: win.r.text, thinking: win.r.thinking || '', model: win.model };
+  const settled = await Promise.allSettled(jobs);
+  const first = settled.map(s => s.value).find(v => v && v.r && v.r.status !== 0);
+  if (first) return { ...first.r, model: first.model };
+  return { status: 502, error: 'UPSTREAM_ERROR', message: '快速渠道都失败了', model: models[0] };
 }
 
 // 通用 OpenAI 兼容免费渠道表（来源见 .env.example 和 README“模型分层”）：
@@ -631,14 +1273,19 @@ async function callVideoChannel(ch, prompt, seconds, jobId) {
 
 // ---- 图片模型调用：按 IMAGE_MODELS 的 provider 分发，统一返回 data:image/...;base64 ----
 // 没配 key 的渠道抛 NOT_CONFIGURED: 前缀（由 /api/image 转成 503 中文提示），不假装能用。
-async function callImageModel(im, prompt) {
+async function callImageModel(im, prompt, refImageUrl) {
   if (im.provider === 'pollinations') {
     const key = process.env.POLLINATIONS_API_KEY;
     if (im.id !== 'flux' && !key) throw new Error('NOT_CONFIGURED:该图片模型未配置：请站长在服务器环境变量里填入 POLLINATIONS_API_KEY 并充值余额。');
     const base = (process.env.POLLINATIONS_IMAGE_BASE_URL || 'https://image.pollinations.ai').replace(/\/$/, '');
     const size = key ? 1024 : 768; // 免 key 的 Classic 接口最大 768
-    const url = `${base}/prompt/${encodeURIComponent(prompt)}?model=${im.upstream}&width=${size}&height=${size}${key ? '&nologo=true&token=' + encodeURIComponent(key) : ''}`;
-    const r = await fetchWithTimeout(url, {}, 60000);
+    // 参考照片：Pollinations img2img（已真实验证可用），失败时自动去掉 image 参数重试一次。
+    const ref = refImageUrl ? `&image=${encodeURIComponent(refImageUrl)}` : '';
+    const url = `${base}/prompt/${encodeURIComponent(prompt)}?model=${im.upstream}&width=${size}&height=${size}${key ? '&nologo=true&token=' + encodeURIComponent(key) : ''}${ref}`;
+    let r = await fetchWithTimeout(url, {}, 60000);
+    if (!r.ok && ref) {
+      r = await fetchWithTimeout(url.replace(ref, ''), {}, 60000);
+    }
     if (!r.ok) {
       const t = await r.text().catch(() => '');
       throw new Error(r.status === 402 ? '图片免费额度已用完（Pollinations 返回 402），请稍后再试或升级。' : `图片服务返回 ${r.status}：${t.slice(0, 200)}`);
@@ -751,6 +1398,7 @@ async function runVideoChannels(jobId, userId, prompt, seconds, channels) {
       const url = await callVideoChannel(ch, prompt, seconds, jobId);
       job.status = 'completed'; job.videoUrl = url; job.channel = ch.id;
       bumpMedia(userId, 'video');
+      recordMedia(userId, 'video', url, prompt);
       return url;
     } catch (e) {
       job.attempts.push({ channel: ch.id, error: String(e.message || e).slice(0, 300) });
@@ -766,8 +1414,13 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   try {
-    if (req.method === 'GET' && p === '/api/health') return json(res, 200, { ok: true, name: '柯南AI 公开版', llm_provider: process.env.LLM_PROVIDER || null, llm_configured: !!(process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY || process.env.DEEPSEEK_API_KEY || process.env.CEREBRAS_API_KEY || process.env.NVIDIA_API_KEY || process.env.CHATANYWHERE_API_KEY || process.env.COHERE_API_KEY || process.env.AGNES_API_KEY || process.env.ZHIPU_API_KEY || process.env.SILICONFLOW_API_KEY || process.env.GLHF_API_KEY || process.env.SAMBANOVA_API_KEY || process.env.CLOUDFLARE_API_TOKEN), image_configured: true, video_configured: VIDEO_CHANNELS.some(ch => !!process.env[ch.keyEnv]), video_channels: VIDEO_CHANNELS.map(ch => ({ id: ch.id, label: ch.label, tier: ch.tier, free: ch.free, configured: !!process.env[ch.keyEnv] })), image_models: IMAGE_MODELS.map(m => ({ id: m.id, label: m.label, tier: m.tier, configured: m.id === 'flux' || m.id === 'horde-sd' ? true : m.provider === 'cloudflare' ? !!(process.env.CLOUDFLARE_API_TOKEN && process.env.CLOUDFLARE_ACCOUNT_ID) : m.provider === 'zhipu' ? !!process.env.ZHIPU_API_KEY : m.provider === 'agnes' ? !!process.env.AGNES_API_KEY : !!process.env.POLLINATIONS_API_KEY })), oauth_configured: { wechat: !!process.env.WECHAT_APPID, qq: !!process.env.QQ_APPID, google: !!process.env.GOOGLE_CLIENT_ID }, sms_configured: !!(process.env.ALIYUN_ACCESS_KEY_ID || process.env.TENCENT_SMS_SECRET_ID) });
-    if (req.method === 'GET' && p === '/api/models') return json(res, 200, { models: MODELS, imageModels: IMAGE_MODELS, videoChannels: VIDEO_CHANNELS.map(ch => ({ id: ch.id, label: ch.label, tier: ch.tier, free: ch.free, configured: !!process.env[ch.keyEnv] })) });
+    if (req.method === 'GET' && p === '/api/health') return json(res, 200, { ok: true, name: '柯南AI 公开版', llm_provider: process.env.LLM_PROVIDER || null, llm_configured: !!(process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY || process.env.DEEPSEEK_API_KEY || process.env.CEREBRAS_API_KEY || process.env.NVIDIA_API_KEY || process.env.CHATANYWHERE_API_KEY || process.env.COHERE_API_KEY || process.env.AGNES_API_KEY || process.env.ZHIPU_API_KEY || process.env.SILICONFLOW_API_KEY || process.env.GLHF_API_KEY || process.env.SAMBANOVA_API_KEY || process.env.CLOUDFLARE_API_TOKEN), image_configured: true, video_configured: VIDEO_CHANNELS.some(ch => !!process.env[ch.keyEnv]), video_channels: VIDEO_CHANNELS.map(ch => ({ id: ch.id, label: ch.label, tier: ch.tier, free: ch.free, configured: !!process.env[ch.keyEnv] })), image_models: IMAGE_MODELS.map(m => ({ id: m.id, label: m.label, tier: m.tier, configured: imageModelConfigured(m) })), oauth_configured: { wechat: !!process.env.WECHAT_APPID, qq: !!process.env.QQ_APPID, google: !!process.env.GOOGLE_CLIENT_ID }, sms_configured: !!(process.env.ALIYUN_ACCESS_KEY_ID || process.env.TENCENT_SMS_SECRET_ID) });
+    if (req.method === 'GET' && p === '/api/models') {
+      // 登录用户自己的 BYOK key 也算已配置：从 token 取用户（未登录则只看服务端 key）。
+      let uk = null;
+      try { const u = authUser(req); if (u) uk = loadUserKeys(u.id); } catch {}
+      return json(res, 200, { models: MODELS.map(m => ({ ...m, configured: !chatKeyMissing(m, uk), userKeyProvider: m.provider })), imageModels: IMAGE_MODELS.map(m => ({ ...m, configured: imageModelConfigured(m) })), videoChannels: VIDEO_CHANNELS.map(ch => ({ id: ch.id, label: ch.label, tier: ch.tier, free: ch.free, configured: !!process.env[ch.keyEnv] })) });
+    }
 
     // ---- 注册 / 登录（邮箱+密码；第一位注册用户 = 站长）----
     if (req.method === 'POST' && p === '/api/auth/register') {
@@ -777,9 +1430,15 @@ const server = http.createServer(async (req, res) => {
       if (db.prepare('SELECT 1 FROM users WHERE account=?').get(account)) return json(res, 409, { error: '该账号已注册' });
       const id = uid(), { salt, hash } = hashPw(pw);
       const isFirst = !db.prepare('SELECT 1 FROM users LIMIT 1').get();
-      db.prepare('INSERT INTO users(id,account,name,email,plan,created_at,last_login_at) VALUES(?,?,?,?,?,?,?)').run(id, account, b.name || account.split('@')[0], account.includes('@') ? account : '', 'free', now(), now());
+      const referralCode = makeReferralCode();
+      let referredBy = null;
+      if (b.referralCode) {
+        const r = db.prepare('SELECT referral_code FROM users WHERE referral_code=?').get(String(b.referralCode).trim().toUpperCase());
+        if (r) referredBy = r.referral_code;
+      }
+      db.prepare('INSERT INTO users(id,account,name,email,plan,created_at,last_login_at,referral_code,referred_by) VALUES(?,?,?,?,?,?,?,?,?)').run(id, account, b.name || account.split('@')[0], account.includes('@') ? account : '', 'free', now(), now(), referralCode, referredBy);
       db.prepare('INSERT INTO credentials(user_id,salt,hash) VALUES(?,?,?)').run(id, salt, hash);
-      db.prepare('INSERT INTO login_events(id,user_id,method,created_at) VALUES(?,?,?,?)').run(uid(), id, 'email', now());
+      db.prepare('INSERT INTO login_events(id,user_id,method,ip,user_agent,created_at) VALUES(?,?,?,?,?,?)').run(uid(), id, 'email', clientIp(req), clientUA(req), now());
       for (const k of BUILTIN_PLUGINS) db.prepare('INSERT INTO plugins(user_id,key,enabled) VALUES(?,?,1)').run(id, k);
       return json(res, 200, { token: signToken(id), user: userShape(db.prepare('SELECT * FROM users WHERE id=?').get(id)), isAdmin: isFirst });
     }
@@ -789,7 +1448,24 @@ const server = http.createServer(async (req, res) => {
       const c = u && db.prepare('SELECT * FROM credentials WHERE user_id=?').get(u.id);
       if (!u || !c || !checkPw(String(b.password || ''), c.salt, c.hash)) return json(res, 401, { error: '账号或密码错误' });
       db.prepare('UPDATE users SET last_login_at=? WHERE id=?').run(now(), u.id);
-      db.prepare('INSERT INTO login_events(id,user_id,method,created_at) VALUES(?,?,?,?)').run(uid(), u.id, 'email', now());
+      db.prepare('INSERT INTO login_events(id,user_id,method,ip,user_agent,created_at) VALUES(?,?,?,?,?,?)').run(uid(), u.id, 'email', clientIp(req), clientUA(req), now());
+      // 双重验证已开启：先不发 token，返回临时凭证让前端再输 6 位验证码。
+      if (u.totp_enabled) {
+        const tempToken = signTempToken(u.id);
+        return json(res, 200, { need2fa: true, tempToken });
+      }
+      return json(res, 200, { token: signToken(u.id), user: userShape(u) });
+    }
+    // 双重验证第二步：临时凭证 + 6 位 TOTP 码，换正式 token。
+    if (req.method === 'POST' && p === '/api/auth/login-2fa') {
+      const b = await readBody(req);
+      const uid2 = verifyTempToken(String(b.tempToken || ''));
+      if (!uid2) return json(res, 401, { error: '验证已过期，请重新登录' });
+      const u = db.prepare('SELECT * FROM users WHERE id=?').get(uid2);
+      if (!u || !u.totp_enabled || !u.totp_secret) return json(res, 401, { error: '未开启双重验证' });
+      const secret = decryptSecret(u.totp_secret);
+      if (!secret || !verifyTotp(secret, String(b.code || ''))) return json(res, 401, { error: '验证码错误' });
+      db.prepare('INSERT INTO login_events(id,user_id,method,ip,user_agent,created_at) VALUES(?,?,?,?,?,?)').run(uid(), u.id, 'email-2fa', clientIp(req), clientUA(req), now());
       return json(res, 200, { token: signToken(u.id), user: userShape(u) });
     }
     // ---- 微信 / QQ / Google：只做“已配置才跳转”的接线；没配就明确说缺什么 ----
@@ -813,16 +1489,232 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/') && !me) return json(res, 401, { error: '请先登录' });
 
     if (req.method === 'GET' && p === '/api/me') {
-      const logins = db.prepare('SELECT method,created_at FROM login_events WHERE user_id=? ORDER BY created_at DESC LIMIT 20').all(me.id);
+      const logins = db.prepare('SELECT method,ip,user_agent,created_at FROM login_events WHERE user_id=? ORDER BY created_at DESC LIMIT 20').all(me.id);
       const convs = db.prepare('SELECT COUNT(*) c FROM conversations WHERE user_id=?').get(me.id).c;
-      return json(res, 200, { user: userShape(me), settings: getSettings(me.id), usage: { used: usageCount(me.id), limit: monthlyLimit(me.plan), month: monthKey() }, conversations: convs, logins });
+      return json(res, 200, { user: userShape(me), settings: getSettings(me.id), usage: { used: usageCount(me.id), limit: monthlyLimit(me.plan, me.id), month: monthKey() }, conversations: convs, logins, userKeyProviders: Object.keys(loadUserKeys(me.id)), totpEnabled: !!me.totp_enabled, pinSet: !!me.app_pin_hash });
     }
     if (req.method === 'POST' && p === '/api/me/settings') {
       const b = await readBody(req);
       db.prepare(`INSERT INTO settings(user_id,json) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET json=?`).run(me.id, JSON.stringify({ ...getSettings(me.id), ...b }), JSON.stringify({ ...getSettings(me.id), ...b }));
       return json(res, 200, { settings: getSettings(me.id) });
     }
-    if (req.method === 'POST' && p === '/api/me/avatar') return json(res, 200, { note: '头像上传接口：前端把图片以 base64 传到这里，服务端存 uploads/ 并写 users.avatar（本骨架留接口，见 server.js 注释）' });
+    // ---- 保存的记忆（自定义 ChatGPT → 记忆）：存在 memories 表，聊天时拼进 system prompt ----
+    if (req.method === 'GET' && p === '/api/me/memories') {
+      return json(res, 200, { memories: db.prepare('SELECT id,text,updated_at FROM memories WHERE user_id=? ORDER BY updated_at DESC LIMIT 50').all(me.id) });
+    }
+    if (req.method === 'POST' && p === '/api/me/memories') {
+      const b = await readBody(req);
+      const text = String(b.text || '').trim().slice(0, 500);
+      if (!text) return json(res, 400, { error: '记忆内容不能为空' });
+      const count = db.prepare('SELECT COUNT(*) c FROM memories WHERE user_id=?').get(me.id).c;
+      if (count >= 50) return json(res, 400, { error: '记忆最多保存 50 条，请先删除旧的' });
+      const id = uid();
+      db.prepare('INSERT INTO memories(id,user_id,text,updated_at) VALUES(?,?,?,?)').run(id, me.id, text, now());
+      return json(res, 200, { ok: true, id });
+    }
+    if (req.method === 'DELETE' && p.startsWith('/api/me/memories/')) {
+      const id = p.split('/')[4];
+      db.prepare('DELETE FROM memories WHERE id=? AND user_id=?').run(id, me.id);
+      return json(res, 200, { ok: true });
+    }
+    // ---- 内置插件开关：存在 plugins 表，随账号保存（注册时默认全开）----
+    if (req.method === 'GET' && p === '/api/me/plugins') {
+      for (const k of BUILTIN_PLUGINS) db.prepare('INSERT OR IGNORE INTO plugins(user_id,key,enabled) VALUES(?,?,1)').run(me.id, k);
+      return json(res, 200, { plugins: db.prepare('SELECT key,enabled FROM plugins WHERE user_id=?').all(me.id) });
+    }
+    if (req.method === 'POST' && p === '/api/me/plugins') {
+      const b = await readBody(req);
+      if (!BUILTIN_PLUGINS.includes(b.key)) return json(res, 400, { error: '未知插件' });
+      db.prepare('INSERT INTO plugins(user_id,key,enabled) VALUES(?,?,?) ON CONFLICT(user_id,key) DO UPDATE SET enabled=?').run(me.id, b.key, b.enabled ? 1 : 0, b.enabled ? 1 : 0);
+      return json(res, 200, { ok: true });
+    }
+    // ---- 换头像：前端把图片缩放到 128px 后以 data URL 传来，存 users.avatar（<=300KB），换设备登录也显示 ----
+    if (req.method === 'POST' && p === '/api/me/avatar') {
+      const b = await readBody(req);
+      const av = String(b.avatar || '');
+      if (!/^data:image\/(png|jpeg|webp);base64,/.test(av)) return json(res, 400, { error: '请上传 PNG / JPEG / WebP 图片' });
+      if (av.length > 400000) return json(res, 400, { error: '头像图片太大，请用更小的图片' });
+      db.prepare('UPDATE users SET avatar=? WHERE id=?').run(av, me.id);
+      return json(res, 200, { ok: true, avatar: av });
+    }
+    // ---- 安全凭证存储（BYOK）：用户自己的免费 key，AES-256-GCM 加密存 user_keys，
+    // 只回显“已配置/未配置”，永不回显明文；聊天时服务端没配该渠道就用它顶上。
+    // provider 白名单见 USER_KEY_PROVIDERS；cloudflare 另需账号 ID（站长配），用户 key 只顶 token。
+    if (req.method === 'GET' && p === '/api/me/keys') {
+      const keys = loadUserKeys(me.id);
+      return json(res, 200, { keys: USER_KEY_PROVIDERS.map(pr => ({ provider: pr, configured: !!keys[pr] || !!process.env[USER_KEY_ENV[pr]], userConfigured: !!keys[pr], envVar: USER_KEY_ENV[pr] })) });
+    }
+    if (req.method === 'POST' && p === '/api/me/keys') {
+      const b = await readBody(req);
+      const provider = String(b.provider || '');
+      const key = String(b.key || '').trim();
+      if (!USER_KEY_PROVIDERS.includes(provider)) return json(res, 400, { error: '未知的渠道' });
+      if (!key || key.length < 8) return json(res, 400, { error: '密钥太短' });
+      db.prepare(`INSERT INTO user_keys(user_id,provider,enc,updated_at) VALUES(?,?,?,?)
+        ON CONFLICT(user_id,provider) DO UPDATE SET enc=excluded.enc, updated_at=excluded.updated_at`).run(me.id, provider, encryptSecret(key), now());
+      return json(res, 200, { ok: true });
+    }
+    if (req.method === 'DELETE' && p.startsWith('/api/me/keys/')) {
+      const provider = p.split('/')[4];
+      db.prepare('DELETE FROM user_keys WHERE user_id=? AND provider=?').run(me.id, provider);
+      return json(res, 200, { ok: true });
+    }
+    // ---- 双重验证（TOTP，RFC 6238）：setup 发新密钥（未启用前可反复换），enable 校验 6 位码后开启，
+    // disable 需登录密码。密钥 AES 加密存库；验证器 App 扫 otpauth URL 即可。
+    if (req.method === 'POST' && p === '/api/me/2fa/setup') {
+      const secret = base32Encode(crypto.randomBytes(20));
+      db.prepare('UPDATE users SET totp_secret=? WHERE id=?').run(encryptSecret(secret), me.id);
+      const issuer = 'KenanAI', label = encodeURIComponent(`${issuer}:${me.account}`);
+      return json(res, 200, { ok: true, secret, otpauthUrl: `otpauth://totp/${label}?secret=${secret}&issuer=${issuer}` });
+    }
+    if (req.method === 'POST' && p === '/api/me/2fa/enable') {
+      const b = await readBody(req);
+      const u = db.prepare('SELECT totp_secret FROM users WHERE id=?').get(me.id);
+      const secret = u && u.totp_secret ? decryptSecret(u.totp_secret) : null;
+      if (!secret) return json(res, 400, { error: '请先获取双重验证密钥' });
+      if (!verifyTotp(secret, String(b.code || ''))) return json(res, 401, { error: '验证码错误，请检查手机时间是否准确' });
+      db.prepare('UPDATE users SET totp_enabled=1 WHERE id=?').run(me.id);
+      return json(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && p === '/api/me/2fa/disable') {
+      const b = await readBody(req);
+      const c = db.prepare('SELECT * FROM credentials WHERE user_id=?').get(me.id);
+      if (c && !checkPw(String(b.password || ''), c.salt, c.hash)) return json(res, 401, { error: '密码错误' });
+      db.prepare('UPDATE users SET totp_enabled=0, totp_secret=NULL WHERE id=?').run(me.id);
+      return json(res, 200, { ok: true });
+    }
+    // ---- 应用锁 PIN：4–8 位数字，SHA-256 加盐哈希存库（不存明文）；verify 供前端解锁用。
+    if (req.method === 'POST' && p === '/api/me/pin') {
+      const b = await readBody(req);
+      const pin = String(b.pin || '');
+      if (!/^\d{4,8}$/.test(pin)) return json(res, 400, { error: 'PIN 须为 4–8 位数字' });
+      const me2 = db.prepare('SELECT app_pin_hash FROM users WHERE id=?').get(me.id);
+      if (me2 && me2.app_pin_hash) {
+        if (!checkPin(String(b.oldPin || ''), me2.app_pin_hash)) return json(res, 401, { error: '原 PIN 错误' });
+      }
+      db.prepare('UPDATE users SET app_pin_hash=? WHERE id=?').run(hashPin(pin), me.id);
+      return json(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && p === '/api/me/pin/verify') {
+      const b = await readBody(req);
+      const u = db.prepare('SELECT app_pin_hash FROM users WHERE id=?').get(me.id);
+      if (!u || !u.app_pin_hash) return json(res, 400, { error: '未设置 PIN' });
+      if (!checkPin(String(b.pin || ''), u.app_pin_hash)) return json(res, 401, { error: 'PIN 错误' });
+      return json(res, 200, { ok: true });
+    }
+    // ---- 推荐码：注册时发 6 位码；被推荐人注册时填码即绑定；每成功邀请 1 人 +50 次/月，上限 +500。
+    if (req.method === 'GET' && p === '/api/me/referral') {
+      const u = db.prepare('SELECT referral_code FROM users WHERE id=?').get(me.id);
+      const count = db.prepare('SELECT COUNT(*) c FROM users WHERE referred_by=?').get(u.referral_code)?.c || 0;
+      return json(res, 200, { code: u.referral_code, count, bonus: Math.min(count * 50, 500), limit: monthlyLimit(me.plan, me.id) });
+    }
+    // ---- 我的付款单（钱包页用）：自己的全部订单，含状态与开通时间。
+    if (req.method === 'GET' && p === '/api/me/payments') {
+      return json(res, 200, { payments: db.prepare('SELECT id,plan,amount,status,created_at,approved_at FROM payments WHERE user_id=? ORDER BY created_at DESC').all(me.id) });
+    }
+    // ---- 参考照片：上传（data URI ≤400KB）存 uploads/ref-<id>.*，图片生成时可指定 referencePhotoId
+    // 走 Pollinations img2img（已真实验证可用）；列表与删除。
+    if (req.method === 'GET' && p === '/api/me/reference-photos') {
+      return json(res, 200, { photos: db.prepare('SELECT id,path,created_at FROM reference_photos WHERE user_id=? ORDER BY created_at DESC').all(me.id).map(r => ({ id: r.id, url: '/' + r.path, created_at: r.created_at })) });
+    }
+    if (req.method === 'POST' && p === '/api/me/reference-photos') {
+      const b = await readBody(req);
+      const data = String(b.image || '');
+      const m = data.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/);
+      if (!m) return json(res, 400, { error: '请上传 PNG / JPEG / WebP 图片' });
+      const buf = Buffer.from(m[2], 'base64');
+      if (buf.length > 400000) return json(res, 400, { error: '图片太大（限 400KB）' });
+      const id = uid();
+      const path = `uploads/ref-${id}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`;
+      fs.writeFileSync(path, buf);
+      db.prepare('INSERT INTO reference_photos(id,user_id,path,created_at) VALUES(?,?,?,?)').run(id, me.id, path, now());
+      return json(res, 200, { ok: true, id, url: '/' + path });
+    }
+    if (req.method === 'DELETE' && p.startsWith('/api/me/reference-photos/')) {
+      const id = p.split('/')[4];
+      const r = db.prepare('SELECT path FROM reference_photos WHERE id=? AND user_id=?').get(id, me.id);
+      if (r) { try { fs.unlinkSync(r.path); } catch {} db.prepare('DELETE FROM reference_photos WHERE id=?').run(id); }
+      return json(res, 200, { ok: true });
+    }
+    // ---- 媒体库：图片生成成功、视频完成时记一条（图片 data URL 落盘为文件，不把 base64 存库）。
+    if (req.method === 'GET' && p === '/api/me/media') {
+      return json(res, 200, { media: db.prepare('SELECT id,kind,url,prompt,created_at FROM media_library WHERE user_id=? ORDER BY created_at DESC LIMIT 100').all(me.id) });
+    }
+    if (req.method === 'DELETE' && p.startsWith('/api/me/media/')) {
+      const id = p.split('/')[4];
+      const r = db.prepare('SELECT url FROM media_library WHERE id=? AND user_id=?').get(id, me.id);
+      if (r && r.url.startsWith('/uploads/')) { try { fs.unlinkSync(r.url.slice(1)); } catch {} }
+      db.prepare('DELETE FROM media_library WHERE id=? AND user_id=?').run(id, me.id);
+      return json(res, 200, { ok: true });
+    }
+    // ---- 项目（文件夹）：对话分组；新建/列表/删除；对话可指定 project_id；删除项目时其对话回到未分组。
+    if (req.method === 'GET' && p === '/api/me/projects') {
+      return json(res, 200, { projects: db.prepare('SELECT id,name,created_at FROM projects WHERE user_id=? ORDER BY created_at').all(me.id) });
+    }
+    if (req.method === 'POST' && p === '/api/me/projects') {
+      const b = await readBody(req);
+      const name = String(b.name || '').trim().slice(0, 50);
+      if (!name) return json(res, 400, { error: '项目名不能为空' });
+      const id = uid();
+      db.prepare('INSERT INTO projects(id,user_id,name,created_at) VALUES(?,?,?,?)').run(id, me.id, name, now());
+      return json(res, 200, { ok: true, id });
+    }
+    if (req.method === 'DELETE' && p.startsWith('/api/me/projects/')) {
+      const id = p.split('/')[4];
+      db.prepare('UPDATE conversations SET project_id=NULL WHERE user_id=? AND project_id=?').run(me.id, id);
+      db.prepare('DELETE FROM projects WHERE id=? AND user_id=?').run(id, me.id);
+      return json(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && p.match(/^\/api\/conversations\/[^/]+\/project$/)) {
+      const id = p.split('/')[3];
+      const b = await readBody(req);
+      const pid = b.projectId || null;
+      if (pid) {
+        const ok = db.prepare('SELECT 1 FROM projects WHERE id=? AND user_id=?').get(pid, me.id);
+        if (!ok) return json(res, 400, { error: '项目不存在' });
+      }
+      const c = db.prepare('SELECT user_id FROM conversations WHERE id=?').get(id);
+      if (!c || c.user_id !== me.id) return json(res, 404, { error: '对话不存在' });
+      db.prepare('UPDATE conversations SET project_id=? WHERE id=?').run(pid, id);
+      return json(res, 200, { ok: true });
+    }
+    // ---- 联网搜索（连接器页“测试”用）：返回 DDG 摘要 + 维基百科回退。
+    if (req.method === 'POST' && p === '/api/search') {
+      const b = await readBody(req);
+      const q = String(b.query || b.q || '').trim();
+      if (!q) return json(res, 400, { error: '请输入搜索内容' });
+      const snippets = await webSearchSnippets(q);
+      return json(res, 200, { ok: true, query: q, snippets, source: snippets ? 'duckduckgo/wikipedia' : 'none' });
+    }
+    // ---- GitHub 连接器：用用户存在 user_keys 的 PAT（服务端解密，永不回显）调 api.github.com。
+    // verify：校验 token 并返回账号；search：搜公开仓库（前端在连接器页用）。
+    if (req.method === 'POST' && p === '/api/connectors/github/verify') {
+      const keys = loadUserKeys(me.id);
+      const pat = keys.github;
+      if (!pat) return json(res, 400, { error: '请先在安全凭证存储里保存 GitHub PAT' });
+      const base = (process.env.GITHUB_API_BASE_URL || 'https://api.github.com').replace(/\/$/, '');
+      try {
+        const r = await fetchWithTimeout(`${base}/user`, { headers: { Authorization: `Bearer ${pat}`, 'User-Agent': 'KenanAI', Accept: 'application/vnd.github+json' } }, 15000);
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) return json(res, 502, { error: `GitHub 返回 ${r.status}：${j.message || 'token 无效'}` });
+        return json(res, 200, { ok: true, login: j.login, publicRepos: j.public_repos });
+      } catch (e) { return json(res, 502, { error: '连接 GitHub 失败：' + String(e.message || e).slice(0, 200) }); }
+    }
+    if (req.method === 'POST' && p === '/api/connectors/github/search') {
+      const b = await readBody(req);
+      const q = String(b.query || '').trim();
+      if (!q) return json(res, 400, { error: '请输入搜索内容' });
+      const keys = loadUserKeys(me.id);
+      const pat = keys.github;
+      if (!pat) return json(res, 400, { error: '请先在安全凭证存储里保存 GitHub PAT' });
+      const base = (process.env.GITHUB_API_BASE_URL || 'https://api.github.com').replace(/\/$/, '');
+      try {
+        const r = await fetchWithTimeout(`${base}/search/repositories?q=${encodeURIComponent(q)}&per_page=5`, { headers: { Authorization: `Bearer ${pat}`, 'User-Agent': 'KenanAI', Accept: 'application/vnd.github+json' } }, 15000);
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) return json(res, 502, { error: `GitHub 返回 ${r.status}：${j.message || ''}` });
+        return json(res, 200, { ok: true, repos: (j.items || []).map(x => ({ fullName: x.full_name, description: x.description || '', stars: x.stargazers_count, url: x.html_url })) });
+      } catch (e) { return json(res, 502, { error: '连接 GitHub 失败：' + String(e.message || e).slice(0, 200) }); }
+    }
     // ---- 修改密码：登录态才能调；先校验原密码，再把新密码哈希写入 credentials ----
     if (req.method === 'POST' && p === '/api/auth/change-password') {
       const b = await readBody(req);
@@ -833,7 +1725,14 @@ const server = http.createServer(async (req, res) => {
       if (newPw.length < 6) return json(res, 400, { error: '新密码至少 6 位' });
       const { salt, hash } = hashPw(newPw);
       db.prepare('UPDATE credentials SET salt=?, hash=? WHERE user_id=?').run(salt, hash, me.id);
-      return json(res, 200, { ok: true });
+      // 改密码后吊销其他设备：token_version +1，旧 token 立即失效；当前会话发新 token 保持登录
+      db.prepare('UPDATE users SET token_version = COALESCE(token_version, 0) + 1 WHERE id=?').run(me.id);
+      return json(res, 200, { ok: true, token: signToken(me.id) });
+    }
+    // ---- 退出其他设备：token_version +1，当前会话发新 token 保持登录，其余设备的旧 token 失效 ----
+    if (req.method === 'POST' && p === '/api/auth/logout-all') {
+      db.prepare('UPDATE users SET token_version = COALESCE(token_version, 0) + 1 WHERE id=?').run(me.id);
+      return json(res, 200, { ok: true, token: signToken(me.id) });
     }
     if (req.method === 'GET' && p === '/api/conversations') {
       return json(res, 200, { conversations: db.prepare('SELECT * FROM conversations WHERE user_id=? ORDER BY updated_at DESC').all(me.id) });
@@ -843,49 +1742,222 @@ const server = http.createServer(async (req, res) => {
       db.prepare('INSERT INTO conversations(id,user_id,title,created_at,updated_at) VALUES(?,?,?,?,?)').run(id, me.id, b.title || '新对话', now(), now());
       return json(res, 200, { id });
     }
+    // ---- 数据控制：删除全部对话 / 导出数据 / 删除账号（设置 → 历史记录和数据）----
+    if (req.method === 'DELETE' && p === '/api/conversations') {
+      const ids = db.prepare('SELECT id FROM conversations WHERE user_id=?').all(me.id).map(r => r.id);
+      for (const id of ids) db.prepare('DELETE FROM messages WHERE conv_id=?').run(id);
+      db.prepare('DELETE FROM conversations WHERE user_id=?').run(me.id);
+      return json(res, 200, { ok: true, deleted: ids.length });
+    }
+    if (req.method === 'GET' && p === '/api/me/export') {
+      const convs = db.prepare('SELECT * FROM conversations WHERE user_id=? ORDER BY created_at').all(me.id);
+      return json(res, 200, {
+        exported_at: now(), user: userShape(me), settings: getSettings(me.id),
+        memories: db.prepare('SELECT text,updated_at FROM memories WHERE user_id=?').all(me.id),
+        conversations: convs.map(c => ({ ...c, messages: db.prepare('SELECT role,content,model,created_at FROM messages WHERE conv_id=? ORDER BY created_at').all(c.id) })),
+      });
+    }
+    if (req.method === 'POST' && p === '/api/me/delete-account') {
+      const b = await readBody(req);
+      const c = db.prepare('SELECT * FROM credentials WHERE user_id=?').get(me.id);
+      if (c && !checkPw(String(b.password || ''), c.salt, c.hash)) return json(res, 401, { error: '密码错误' });
+      const ids = db.prepare('SELECT id FROM conversations WHERE user_id=?').all(me.id).map(r => r.id);
+      for (const id of ids) db.prepare('DELETE FROM messages WHERE conv_id=?').run(id);
+      const photoPaths = db.prepare('SELECT path FROM reference_photos WHERE user_id=?').all(me.id).map(r => r.path);
+      for (const t of ['conversations', 'credentials', 'settings', 'memories', 'plugins', 'payments', 'login_events', 'usage', 'usage_media', 'user_keys', 'reference_photos', 'media_library', 'projects'])
+        db.prepare(`DELETE FROM ${t} WHERE user_id=?`).run(me.id);
+      for (const fp of photoPaths) { try { fs.unlinkSync(fp); } catch {} }
+      db.prepare('DELETE FROM users WHERE id=?').run(me.id);
+      return json(res, 200, { ok: true });
+    }
     if (req.method === 'GET' && p.startsWith('/api/conversations/')) {
       const id = p.split('/')[3];
       return json(res, 200, { messages: db.prepare('SELECT * FROM messages WHERE conv_id=? ORDER BY created_at').all(id) });
     }
-    if (req.method === 'POST' && p === '/api/chat') {
-      const b = await readBody(req);
-      const model = MODELS.find(m => m.id === b.model) || DEFAULT_MODEL;
+    // ---- 聊天前置：分层校验 → 用量校验 → 本地快答 / 智能路由 / 未配置兜底 → 历史与会话准备 ----
+    // /api/chat（整段）和 /api/chat/stream（流式）共用同一份前置逻辑，保证两者行为一致。
+    // 返回 { err: { status, body } } 或上下文：
+    // { model（用户选的）, usedModel（实际首选）, fallbackNote, routeNote, fastText,
+    //   hedge（对冲候选模型数组）, st, noStore, isTemp, convId, history }
+    function prepareChat(me, b) {
+      // auto：没发 model、发了 'auto'、或显式 auto=true → 走智能路由；
+      // 明确选了模型 id（含未知 id 回落到默认模型）→ 尊重选择，只在未配置/失败时兜底。
+      const autoRequested = b.model === AUTO_MODEL_ID || b.model === undefined || b.model === null || b.auto === true;
+      const model = autoRequested ? DEFAULT_MODEL : (MODELS.find(m => m.id === b.model) || DEFAULT_MODEL);
       const tierRank = { free: 0, plus: 1, doubao: 2 }, planRank = { free: 0, plus: 1, doubao: 2 };
-      if (tierRank[model.tier] > planRank[me.plan]) return json(res, 403, { error: '该模型需要升级：免费账号请升级 Plus / 豆包高级后再用。' });
-      // 临时聊天（temp=true）：不建会话、不写库、不计用量；多轮上下文由客户端随请求带来（history），服务端只做校验和截断。
+      if (tierRank[model.tier] > planRank[me.plan]) return { err: { status: 403, body: { error: '该模型需要升级：免费账号请升级 Plus / 豆包高级后再用。' } } };
       const isTemp = b.temp === true;
-      if (!isTemp && usageCount(me.id) >= monthlyLimit(me.plan)) return json(res, 429, { error: '本月额度已用完，请升级或等下月重置。' });
-      // 兜底：如果用户选的模型没配 key，不要直接失败，自动用已配置的免费模型代答
+      if (!isTemp && usageCount(me.id) >= monthlyLimit(me.plan, me.id)) return { err: { status: 429, body: { error: '本月额度已用完，请升级或等下月重置。' } } };
+      const msg = String(b.message || '');
+      const userKeys = loadUserKeys(me.id); // 用户自带 key（BYOK）：服务端没配时顶上
+      const configured = configuredChatIds(userKeys);
+      let usedModel = model, fallbackNote = null, routeNote = null, fastText = null, hedge = null;
+      // 本地快答：任何选择都先算（算术/问候/时间/身份），命中就不调模型、毫秒级回。
+      const fast = fastAnswer(msg);
+      if (fast !== null) {
+        fastText = fast;
+      } else if (autoRequested) {
+        // 智能路由只在自动档生效：简单/普通 → 最快已配置渠道；复杂 → 最强已配置模型。
+        const route = routeChatModel(model.id, msg, me.plan, configured, MODELS, DEFAULT_MODEL_ID);
+        if (route.kind === 'fast') fastText = route.text; // 防御：fastAnswer 已算过，正常不会走到
+        else if (route.kind === 'routed') {
+          usedModel = MODELS.find(m => m.id === route.modelId) || model;
+          routeNote = route.routeNote;
+          // 自动快路径：最快的两个已配置免费渠道对冲竞速（简单/普通问题才对冲，复杂问题走单强模型）
+          const fastCands = FAST_FREE_IDS.map(id => MODELS.find(m => m.id === id)).filter(m => m && configured.includes(m.id) && m.tier === 'free');
+          if (classifyQuestion(msg) !== 'complex' && fastCands.length >= 2 && fastCands[0].id === usedModel.id) hedge = fastCands.slice(0, 2);
+        }
+      }
+      // 兜底：如果实际要用的模型没配 key，不要直接失败，自动用已配置的免费模型代答
       // （优先 Pollinations），并在回复里注明实际用的模型；全部 key 渠道都没配时落到
       // 免 key 的 AI Horde 文本（慢，社区模型），所以聊天基本不再报 503。
-      // 注意：兜底前不建空对话、不写用户消息，代答成功后再按实际用的模型写库。
-      let usedModel = model, fallbackNote = null;
-      if (chatKeyMissing(usedModel)) {
-        const fb = pickFallbackChatModel();
-        if (!fb) return json(res, 503, { error: 'NOT_CONFIGURED', message: `该模型未配置：缺少 ${chatKeyMissing(usedModel)}，请站长按 .env.example 填写对应的免费 / 付费密钥。` });
+      if (fastText === null && chatKeyMissing(usedModel, userKeys)) {
+        const fb = pickFallbackChatModel(userKeys);
+        if (!fb) return { err: { status: 503, body: { error: 'NOT_CONFIGURED', message: `该模型未配置：缺少 ${chatKeyMissing(usedModel, userKeys)}，请站长按 .env.example 填写对应的免费 / 付费密钥。` } } };
         fallbackNote = `你选的「${shortModelLabel(model.label)}」暂未配置，已自动用「${shortModelLabel(fb.label)}」代答。`;
         usedModel = fb;
       }
+      // 个性化与历史开关（设置页真的生效）：昵称/自定义指令/记忆拼进 system prompt；
+      // referenceHistory 关掉时不引用旧对话；saveHistory 关掉时不建会话、不写库（像临时聊天，但用量照计）。
+      const st = getSettings(me.id);
+      const noStore = isTemp || st.saveHistory === false;
       let convId = null, history = [];
       if (isTemp) {
         if (Array.isArray(b.history)) history = b.history
           .filter(m => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
           .map(m => ({ role: m.role, content: String(m.content).slice(0, 8000) })).slice(-20);
+      } else if (noStore) {
+        history = []; // 不保存也不引用旧对话
       } else {
-        convId = b.conversationId || (() => { const id = uid(); db.prepare('INSERT INTO conversations(id,user_id,title,created_at,updated_at) VALUES(?,?,?,?,?)').run(id, me.id, String(b.message || '').slice(0, 20) || '新对话', now(), now()); return id; })();
-        history = db.prepare('SELECT role,content FROM messages WHERE conv_id=? ORDER BY created_at DESC LIMIT 20').all(convId).reverse();
-        db.prepare('INSERT INTO messages(id,conv_id,role,content,model,created_at) VALUES(?,?,?,?,?,?)').run(uid(), convId, 'user', b.message, usedModel.id, now());
+        convId = b.conversationId || (() => { const id = uid(); db.prepare('INSERT INTO conversations(id,user_id,title,created_at,updated_at) VALUES(?,?,?,?,?)').run(id, me.id, msg.slice(0, 20) || '新对话', now(), now()); return id; })();
+        history = st.referenceHistory === false ? [] : db.prepare('SELECT role,content FROM messages WHERE conv_id=? ORDER BY created_at DESC LIMIT 20').all(convId).reverse();
+        db.prepare('INSERT INTO messages(id,conv_id,role,content,model,created_at) VALUES(?,?,?,?,?,?)').run(uid(), convId, 'user', msg, usedModel.id, now());
       }
-      const r = await callLLM(usedModel, [...history, { role: 'user', content: b.message }], getSettings(me.id).thinking);
-      if (r.status !== 200) return json(res, r.status, { error: r.error, message: r.message, conversationId: convId });
-      if (!isTemp) {
-        db.prepare('INSERT INTO messages(id,conv_id,role,content,model,thinking,created_at) VALUES(?,?,?,?,?,?,?)').run(uid(), convId, 'assistant', r.text, usedModel.id, r.thinking || '', now());
-        db.prepare('UPDATE conversations SET updated_at=? WHERE id=?').run(now(), convId);
-        bumpUsage(me.id);
-      }
-      return json(res, 200, { conversationId: convId, text: r.text, thinking: r.thinking || '', model: usedModel.id, fallbackNote: fallbackNote || null, temp: isTemp });
+      return { model, usedModel, fallbackNote, routeNote, fastText, hedge, st, noStore, isTemp, convId, history, auto: autoRequested, message: msg, userKeys };
     }
-    // ---- 图片生成：Pollinations 真接口；Flux 免 key 可用，Seedream / Nano Banana 要 Plus + 付费余额 ----
+    // 整段聊天尝试链：首选模型 → 兜底顺序；每次失败（503 未配置 / 超时 / 5xx / 429）换下一个；
+    // 全部失败才报错。自动快路径第一次尝试用对冲竞速（hedgedCall）。
+    async function attemptChatChain(prep, me, messages) {
+      const userKeys = prep.userKeys || {};
+      let persona = personalizationText(me.id);
+      // 联网搜索：时效性问题先查公开搜索，把摘要拼进上下文再问模型（设置里可关；查不到就跳过）。
+      if (prep.st.webSearch !== false && needsWebSearch(prep.message)) {
+        try {
+          const snips = await Promise.race([webSearchSnippets(prep.message), sleep(10000).then(() => '')]);
+          if (snips) persona += '\n【联网搜索结果（仅供参考；涉及时效/事实请以搜索结果为准，并注明“据搜索”）】\n' + snips;
+        } catch {}
+      }
+      const configuredIds = configuredChatIds(userKeys);
+      // 复杂问题评审择优（仅自动档）：先并行最强两个 + 评审；失败则继续普通链。
+      if (prep.auto && classifyQuestion(prep.message) === 'complex') {
+        const judged = await answerComplexWithJudge(prep.message, messages, prep.st.thinking, persona, me.plan, configuredIds, userKeys);
+        if (judged && judged.ok) return { ok: true, text: judged.text, thinking: judged.thinking || '', usedModel: judged.model, switchedNote: judged.model.id !== prep.usedModel.id ? `复杂问题已并行评审两个最强模型，选用了「${shortModelLabel(judged.model.label)}」的回答。` : null };
+      }
+      const candidates = chatFallbackOrder(prep.usedModel, me.plan, configuredIds, MODELS);
+      const tried = new Set();
+      let lastErr = null;
+      for (const cand of candidates) {
+        if (tried.has(cand.id)) continue;
+        tried.add(cand.id);
+        let r;
+        if (prep.hedge && cand.id === prep.hedge[0].id) {
+          const h = await hedgedCall(prep.hedge, messages, prep.st.thinking, persona, userKeys);
+          for (const hm of prep.hedge) tried.add(hm.id);
+          if (h.status === 200) return { ok: true, text: h.text, thinking: h.thinking || '', usedModel: h.model, switchedNote: h.model.id !== prep.usedModel.id ? `「${shortModelLabel(prep.usedModel.label)}」暂时不可用，已自动用「${shortModelLabel(h.model.label)}」代答。` : null };
+          r = h; lastErr = h;
+        } else {
+          r = await callLLM(cand, messages, prep.st.thinking, persona, { userKeys }).catch(e => ({ status: 502, error: 'UPSTREAM_ERROR', message: String(e?.message || e).slice(0, 200) }));
+          if (r.status === 200) return { ok: true, text: r.text, thinking: r.thinking || '', usedModel: cand, switchedNote: cand.id !== prep.usedModel.id ? `「${shortModelLabel(prep.usedModel.label)}」暂时不可用，已自动用「${shortModelLabel(cand.label)}」代答。` : null };
+          lastErr = r;
+        }
+      }
+      return { ok: false, err: lastErr || { status: 502, error: 'UPSTREAM_ERROR', message: '聊天失败：所有渠道都试过了。' } };
+    }
+    if (req.method === 'POST' && p === '/api/chat') {
+      const b = await readBody(req);
+      const prep = prepareChat(me, b);
+      if (prep.err) return json(res, prep.err.status, prep.err.body);
+      const saveAssistant = (text, thinking, usedModel) => {
+        if (!prep.noStore) {
+          db.prepare('INSERT INTO messages(id,conv_id,role,content,model,thinking,created_at) VALUES(?,?,?,?,?,?,?)').run(uid(), prep.convId, 'assistant', text, usedModel.id, thinking || '', now());
+          db.prepare('UPDATE conversations SET updated_at=? WHERE id=?').run(now(), prep.convId);
+        }
+        if (!prep.isTemp) bumpUsage(me.id);
+      };
+      // 本地快答：不调任何模型，毫秒级回；仍写历史、仍计一次用量（与普通回答同一口径）
+      if (prep.fastText !== null) {
+        saveAssistant(prep.fastText, '', { id: 'local-fast' });
+        return json(res, 200, { conversationId: prep.convId, text: prep.fastText, thinking: '', model: 'local-fast', fast: true, fallbackNote: prep.fallbackNote || null, routeNote: prep.routeNote || null, temp: prep.isTemp });
+      }
+      const messages = [...prep.history, { role: 'user', content: String(b.message || '') }];
+      const out = await attemptChatChain(prep, me, messages);
+      if (!out.ok) return json(res, out.err.status || 502, { error: out.err.error, message: out.err.message, conversationId: prep.convId });
+      saveAssistant(out.text, out.thinking, out.usedModel);
+      return json(res, 200, { conversationId: prep.convId, text: out.text, thinking: out.thinking || '', model: out.usedModel.id, fallbackNote: prep.fallbackNote || out.switchedNote || null, routeNote: prep.routeNote || null, temp: prep.isTemp });
+    }
+    // ---- 流式聊天（SSE）：POST /api/chat/stream，与 /api/chat 同一份前置逻辑 ----
+    // 事件：{ type: 'delta', text } 逐字增量；{ type: 'done', text, thinking, model, conversationId,
+    // fallbackNote, routeNote, fast } 完成；{ type: 'error', message, partial } 失败。
+    // 降级链：首选流失败（还没出字）→ 换下一个渠道流；流到一半断了 → 同渠道整段再试一次，
+    // 成功则把完整回答当作带 replace 的 delta 发出（前端替换残缺内容）；全部失败才发 error 事件，
+    // 前端收到 error 后再调一次整段 /api/chat（整段接口自己还有完整兜底链），不直接报错。
+    if (req.method === 'POST' && p === '/api/chat/stream') {
+      const b = await readBody(req);
+      const prep = prepareChat(me, b);
+      if (prep.err) return json(res, prep.err.status, prep.err.body);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+      res.on('error', () => {}); // 客户端中途断开时，后续 res.write 不抛错、不崩服务
+      const send = obj => { try { res.write('data: ' + JSON.stringify(obj) + '\n\n'); } catch {} };
+      const saveAssistant = (text, thinking, usedModel) => {
+        if (!prep.noStore) {
+          db.prepare('INSERT INTO messages(id,conv_id,role,content,model,thinking,created_at) VALUES(?,?,?,?,?,?,?)').run(uid(), prep.convId, 'assistant', text, usedModel.id, thinking || '', now());
+          db.prepare('UPDATE conversations SET updated_at=? WHERE id=?').run(now(), prep.convId);
+        }
+        if (!prep.isTemp) bumpUsage(me.id);
+      };
+      const finish = (text, thinking, usedModel, extraNote) => {
+        saveAssistant(text, thinking, usedModel);
+        send({ type: 'done', text, thinking: thinking || '', model: usedModel.id, conversationId: prep.convId, fallbackNote: prep.fallbackNote || extraNote || null, routeNote: prep.routeNote || null, fast: prep.fastText !== null || undefined, temp: prep.isTemp });
+        try { res.end(); } catch {}
+      };
+      if (prep.fastText !== null) {
+        send({ type: 'delta', text: prep.fastText });
+        return finish(prep.fastText, '', { id: 'local-fast' });
+      }
+      const messages = [...prep.history, { role: 'user', content: String(b.message || '') }];
+      const persona = personalizationText(me.id);
+      const candidates = chatFallbackOrder(prep.usedModel, me.plan, configuredChatIds(prep.userKeys || {}), MODELS);
+      let lastErrMsg = '聊天失败：所有渠道都试过了。';
+      let lastPartial = '';
+      for (const cand of candidates) {
+        let buf = '', gotAny = false;
+        const r = await callLLMStream(cand, messages, prep.st.thinking, persona, d => { gotAny = true; buf += d; send({ type: 'delta', text: d }); }, { userKeys: prep.userKeys || {} }).catch(e => ({ status: 502, error: 'UPSTREAM_ERROR', message: String(e?.message || e).slice(0, 200) }));
+        if (r.status === 200) {
+          const note = cand.id !== prep.usedModel.id ? `「${shortModelLabel(prep.usedModel.label)}」暂时不可用，已自动用「${shortModelLabel(cand.label)}」代答。` : null;
+          return finish(buf || r.text, r.thinking || '', cand, note);
+        }
+        lastErrMsg = r.message || lastErrMsg;
+        if (gotAny) {
+          // 流到一半断了：同渠道整段再试一次；成功则发完整回答让前端替换残缺内容
+          lastPartial = buf;
+          const whole = await callLLM(cand, messages, prep.st.thinking, persona, { userKeys: prep.userKeys || {} }).catch(e => ({ status: 502, error: 'UPSTREAM_ERROR', message: String(e?.message || e).slice(0, 200) }));
+          if (whole.status === 200) {
+            send({ type: 'delta', text: whole.text, replace: true });
+            const note = cand.id !== prep.usedModel.id ? `「${shortModelLabel(prep.usedModel.label)}」暂时不可用，已自动用「${shortModelLabel(cand.label)}」代答。` : null;
+            return finish(whole.text, whole.thinking || '', cand, note);
+          }
+          lastErrMsg = whole.message || lastErrMsg;
+          break; // 已有残缺内容，别再换渠道添乱；交给前端整段兜底
+        }
+        // 还没出字就失败：换下一个渠道继续流
+      }
+      send({ type: 'error', message: lastErrMsg, partial: lastPartial });
+      try { res.end(); } catch {}
+      return;
+    }
+    // ---- 图片生成：多渠道聚合 + 失败自动换下一个渠道（和聊天/视频一样）----
+    // Pollinations 免费 Classic 经常 503 限流 / 402 额度用完：失败就按顺序换渠道重试，
+    // 全部失败才报错，报错里写清每个渠道和原因。分层（403）和月度额度（429）校验在前，不动。
     if (req.method === 'POST' && p === '/api/image') {
       const b = await readBody(req);
       const im = IMAGE_MODELS.find(m => m.id === b.model) || IMAGE_MODELS[0];
@@ -894,15 +1966,35 @@ const server = http.createServer(async (req, res) => {
       if (mediaCount(me.id, 'image') >= mediaLimit(me.plan, 'image')) return json(res, 429, { error: '本月图片额度已用完，请升级或等下月重置。' });
       const prompt = String(b.prompt || '').trim();
       if (!prompt) return json(res, 400, { error: '请先输入图片描述' });
-      try {
-        const imageUrl = await callImageModel(im, prompt);
-        bumpMedia(me.id, 'image');
-        return json(res, 200, { imageUrl, model: im.id });
-      } catch (e) {
-        const msg = String(e.message || e);
-        if (msg.startsWith('NOT_CONFIGURED:')) return json(res, 503, { error: 'NOT_CONFIGURED', message: msg.slice('NOT_CONFIGURED:'.length) });
-        return json(res, 502, { error: 'UPSTREAM_ERROR', message: msg.startsWith('图片服务') ? msg : '图片服务请求失败：' + msg });
+      // 参考照片：只接受自己的照片（按 id 查库），拼成站内绝对 URL 供 Pollinations img2img 取图。
+      let refImageUrl = null;
+      if (b.referencePhotoId) {
+        const rp = db.prepare('SELECT path FROM reference_photos WHERE id=? AND user_id=?').get(String(b.referencePhotoId), me.id);
+        if (rp) {
+          const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost';
+          const proto = (req.headers['x-forwarded-proto'] || 'http').split(',')[0];
+          refImageUrl = `${proto}://${host}/${rp.path}`;
+        }
       }
+      const candidates = imageFallbackOrder(im, me.plan);
+      if (!candidates.length) return json(res, 503, { error: 'NOT_CONFIGURED', message: '图片渠道均未配置：请站长按 .env.example 填写对应的免费 / 付费密钥。' });
+      const attempts = []; // 失败记录：[{ model, label, error }]，用于全失败时的报错和前端提示
+      for (const cand of candidates) {
+        try {
+          const imageUrl = await callImageModel(cand, prompt, cand.provider === 'pollinations' ? refImageUrl : null);
+          bumpMedia(me.id, 'image'); // 只统计成功生成的
+          // 媒体库：图片落盘（不把 base64 存库），方便“资料库”页浏览/删除。
+          recordMedia(me.id, 'image', imageUrl, prompt);
+          const fallbackNote = cand.id !== im.id
+            ? `「${shortModelLabel(im.label)}」失败，已自动用「${shortModelLabel(cand.label)}」生成。`
+            : null;
+          return json(res, 200, { imageUrl, model: cand.id, fallbackNote: fallbackNote || null, attempts: attempts.length });
+        } catch (e) {
+          attempts.push({ model: cand.id, label: shortModelLabel(cand.label), error: String(e.message || e).replace(/^NOT_CONFIGURED:/, '').slice(0, 200) });
+        }
+      }
+      const detail = attempts.map(a => `「${a.label}」：${a.error}`).join('；');
+      return json(res, 503, { error: 'ALL_IMAGE_CHANNELS_FAILED', message: `图片生成失败，全部 ${attempts.length} 个渠道都试过了：${detail}` });
     }
     // ---- 视频生成：多渠道聚合 + 失败自动换下一个渠道 ----
     // 免费账号只能用免费渠道（智谱 CogVideoX-Flash、Magic Hour、Agnes Video 2.5 Flash），且每月限量；Plus / 豆包高级可用全部渠道。
