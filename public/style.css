@@ -320,3 +320,9 @@ svg{display:block}
 .f-err{font-size:13px;color:#dc2626;margin:-6px 0 12px}
 .f-err:empty{display:none}
 .f-input.err{border-color:#dc2626}
+
+/* 图片/视频生成结果 */
+.media-result{margin:6px 0 2px;max-width:640px}
+.media-result img,.media-result video{display:block;max-width:100%;height:auto;border-radius:12px;background:var(--hover)}
+.media-result video{width:100%;aspect-ratio:16/9;background:#000}
+.media-cap{font-size:13px;color:var(--dim);margin:4px 0 8px}

@@ -56,7 +56,8 @@ const I = {
 // ---------- 状态 ----------
 let token = localStorage.getItem('kenan_token') || '';
 let me = null, settings = {}, usage = null, logins = [], models = [], convs = [];
-let curModel = '', convId = null, convTitle = '', mode = 'chat'; // chat | image | video
+let imageModels = [], videoChannels = [];
+let curModel = '', curImageModel = 'flux', convId = null, convTitle = '', mode = 'chat'; // chat | image | video
 let tempMode = false, tempHistory = []; // 临时聊天：只存在内存里，不保存、不计用量
 let adminToken = ''; // 管理后台登录后持有
 let deepThink = false, searchOn = false, videoDur = 5, lastUserMsg = '';
@@ -67,7 +68,7 @@ const ACCENT_NAMES = { blue: '蓝', purple: '紫', green: '绿', orange: '橙', 
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(opts.headers || {}) } });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.message || j.error || ('请求失败 ' + r.status));
+  if (!r.ok) { const e = new Error(j.message || j.error || ('请求失败 ' + r.status)); e.status = r.status; e.body = j; throw e; }
   return j;
 }
 function toast(msg, ms = 2600) {
@@ -268,7 +269,7 @@ async function init() {
   $('#btnPlus').onclick = e => { e.stopPropagation(); openPlusMenu(); };
   $('#btnShare').onclick = shareChat;
   $('#btnTemp').onclick = () => toggleTempChat();
-  $('#btnMic').onclick = () => toast('语音输入需站长配置语音接口');
+  $('#btnMic').onclick = () => toggleVoiceInput();
   $('#btnVoice').onclick = () => toast('语音模式需站长配置语音接口');
   $('#chipImage').onclick = () => setMode(mode === 'image' ? 'chat' : 'image');
   $('#chipVideo').onclick = () => setMode(mode === 'video' ? 'chat' : 'video');
@@ -291,7 +292,11 @@ async function init() {
     fetch('/api/models').then(r => r.json()),
     token ? api('/api/me') : Promise.resolve(null),
   ]);
-  if (mRes.status === 'fulfilled') models = mRes.value.models || [];
+  if (mRes.status === 'fulfilled') {
+    models = mRes.value.models || [];
+    imageModels = mRes.value.imageModels || [];
+    videoChannels = mRes.value.videoChannels || [];
+  }
   if (!token) return;
   if (meRes.status !== 'fulfilled') { renderWelcome(); return; }
   const d = meRes.value;
@@ -310,9 +315,48 @@ async function init() {
   const sm = models.find(m => m.id === savedModel);
   if (sm && !modelLocked(sm)) curModel = sm.id;
   else if (!models.some(m => m.id === curModel)) curModel = models[0]?.id || '';
+  // 恢复上次选的图片模型（被锁定的不恢复）
+  const savedImg = settings.imageModel || localStorage.getItem('kenan_image_model') || '';
+  const sim = imageModels.find(m => m.id === savedImg);
+  if (sim && !imageLocked(sim)) curImageModel = sim.id;
+  else if (!imageModels.some(m => m.id === curImageModel)) curImageModel = imageModels[0]?.id || 'flux';
   enterChat();
 }
 function autoGrow() { const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px'; }
+// 语音输入（DSH Go 同款功能）：浏览器原生语音识别，无需站长配置、不走任何 key；
+// 不支持的浏览器（Firefox / 旧版 Safari）隐藏麦克风按钮，点按无反应也不报错。
+let recog = null, recogOn = false;
+function toggleVoiceInput() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { toast('当前浏览器不支持语音输入，请用 Chrome / Edge 打开'); return; }
+  if (recogOn && recog) { try { recog.stop(); } catch {} return; }
+  const input = $('#input');
+  const base = input.value ? input.value.replace(/\s+$/, '') + ' ' : '';
+  recog = new SR();
+  recog.lang = 'zh-CN';
+  recog.interimResults = true;
+  recog.continuous = false;
+  recogOn = true;
+  $('#btnMic').classList.add('rec');
+  toast('正在聆听…说完会自动填入输入框');
+  let finalText = '';
+  recog.onresult = e => {
+    let interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const t = e.results[i][0].transcript;
+      if (e.results[i].isFinal) finalText += t; else interim += t;
+    }
+    input.value = base + finalText + interim;
+    input.dispatchEvent(new Event('input'));
+  };
+  const stop = () => { recogOn = false; $('#btnMic').classList.remove('rec'); };
+  recog.onend = stop;
+  recog.onerror = e => { stop(); if (e.error !== 'aborted' && e.error !== 'no-speech') toast('语音识别失败：' + e.error); };
+  try { recog.start(); } catch { stop(); }
+}
+if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) {
+  const m = document.getElementById('btnMic'); if (m) m.style.display = 'none';
+}
 function updateSendBtn() {
   const has = $('#input').value.trim().length > 0;
   $('#sendBtn').style.display = has ? '' : 'none';
@@ -362,6 +406,27 @@ function modelLocked(m) {
   if (!me) return false;
   const rank = { free: 0, plus: 1, doubao: 2 };
   return (rank[m.tier] || 0) > (rank[me.plan] || 0);
+}
+function imageLocked(m) {
+  if (!me) return false;
+  const rank = { free: 0, plus: 1, doubao: 2 };
+  return (rank[m.tier] || 0) > (rank[me.plan] || 0);
+}
+function renderImageModels() {
+  const row = $('#imgModelRow');
+  if (!imageModels.length) { row.innerHTML = ''; return; }
+  const tierName = { free: '免费', plus: 'Plus 专属', doubao: '豆包高级专属' };
+  row.innerHTML = `<span>图片模型</span>` + imageModels.map(m => {
+    const locked = imageLocked(m);
+    return `<button class="dur-pill ${curImageModel === m.id ? 'on' : ''}" data-img="${m.id}">${esc(m.label.replace(/（.*）/g, ''))}${locked ? ' 🔒' : ''}</button>`;
+  }).join('') + `<span>${imageModels.find(m => m.id === curImageModel)?.note || ''}</span>`;
+  row.querySelectorAll('[data-img]').forEach(b => b.onclick = () => {
+    const m = imageModels.find(x => x.id === b.dataset.img);
+    if (imageLocked(m)) { toast('该图片模型需要升级'); openSettings(m.tier === 'doubao' ? 'doubao' : 'plus'); return; }
+    curImageModel = m.id; renderImageModels();
+    localStorage.setItem('kenan_image_model', m.id);
+    saveSettings({ imageModel: m.id });
+  });
 }
 function openModelMenu() {
   if (!models.length) return toast('模型列表加载中…');
@@ -516,7 +581,9 @@ function setMode(m) {
   const inp = $('#input');
   inp.placeholder = m === 'image' ? '描述你想生成的图片…' : m === 'video' ? '描述你想生成的视频，或点 + 上传图片做成视频…' : '给 ChatGPT 发送消息';
   $('#videoDur').style.display = m === 'video' ? '' : 'none';
+  $('#imgModelRow').style.display = m === 'image' ? '' : 'none';
   if (m === 'video') renderVideoDur();
+  if (m === 'image') renderImageModels();
   renderModeUI();
 }
 function setDeepThink(on) {
@@ -588,11 +655,20 @@ async function sendMessage(text, isRegen) {
   $('#sendBtn').disabled = true;
   try {
     if (mode === 'image') {
-      const d = await api('/api/image', { method: 'POST', body: JSON.stringify({ prompt: text }) });
-      replaceWait(waitId, d.text || d.note || '图片已生成');
+      const d = await api('/api/image', { method: 'POST', body: JSON.stringify({ prompt: text, model: curImageModel }) });
+      if (d.imageUrl) replaceWaitMedia(waitId, `<img src="${d.imageUrl}" alt="生成的图片">`, '图片已生成 · ' + (imageModels.find(m => m.id === (d.model || curImageModel))?.label || ''));
+      else replaceWait(waitId, d.text || d.note || '图片已生成');
     } else if (mode === 'video') {
-      const d = await api('/api/video', { method: 'POST', body: JSON.stringify({ prompt: text, seconds: videoDur }) });
-      replaceWait(waitId, d.text || d.note || '视频已生成');
+      let d;
+      try {
+        d = await api('/api/video', { method: 'POST', body: JSON.stringify({ prompt: text, seconds: videoDur }) });
+      } catch (e) {
+        // 202：视频还在生成，轮询任务直到完成
+        if (e.status === 202 && e.body?.jobId) d = await pollVideoJob(e.body.jobId);
+        else throw e;
+      }
+      if (d.videoUrl) replaceWaitMedia(waitId, `<video src="${d.videoUrl}" controls autoplay loop muted playsinline></video>`, '视频已生成 · ' + videoChannelLabel(d.channel) + (d.attempts ? ` · 中途换过 ${d.attempts} 个渠道` : ''));
+      else replaceWait(waitId, d.text || d.note || '视频已生成');
     } else if (tempMode) {
       // 临时聊天：不建会话、不写库、不计用量；多轮上下文只放内存，随请求发给服务端
       if (!isRegen) tempHistory.push({ role: 'user', content: text });
@@ -625,6 +701,25 @@ function replaceWait(waitId, text) {
   if (text == null) { w.outerHTML = ''; return; }
   w.outerHTML = messageHtml({ role: 'assistant', content: text }, false);
   bindMsgButtons();
+}
+// 图片 / 视频结果：直接渲染 <img> / <video>，而不是只显示一行文字
+function replaceWaitMedia(waitId, mediaHtml, caption) {
+  const w = document.getElementById(waitId);
+  if (!w) return;
+  w.outerHTML = `<div class="msg-row"><div class="msg-ai"><div class="media-result">${mediaHtml}</div>${caption ? `<div class="media-cap">${esc(caption)}</div>` : ''}</div></div>`;
+}
+// 视频是异步长任务：服务端返回 202 + jobId 后，每 5 秒查一次，直到完成或失败
+async function pollVideoJob(jobId) {
+  for (let i = 0; i < 48; i++) {
+    await new Promise(r => setTimeout(r, 5000));
+    const d = await api('/api/video/job/' + jobId);
+    if (d.status === 'completed' && d.videoUrl) return d;
+    if (d.status === 'failed') throw new Error('视频生成失败：' + (d.attempts || []).map(a => `${a.channel}（${a.error}）`).join('；'));
+  }
+  throw new Error('视频生成超时：请稍后刷新重试（任务 id：' + jobId + '）');
+}
+function videoChannelLabel(id) {
+  return (videoChannels.find(c => c.id === id)?.label || id || '').replace(/（.*）/g, '');
 }
 async function typewriter(row, m) {
   const think = m.thinking ? `<div class="think-card" data-think-card>
@@ -882,7 +977,7 @@ function renderVoice(el) {
     <div class="set-label">语音模型</div>
     <div class="set-card"><div class="set-row"><span>Live</span><span class="r-val">当前</span></div></div>
     <div class="set-label">声音</div>
-    <div class="set-card"><div class="set-row"><span>Rindō</span><span class="r-val">当前</span></div><div class="kv"><div class="v">语音朗读与转写需站长配置语音接口，公开版暂未开启。</div></div></div>
+    <div class="set-card"><div class="set-row"><span>Rindō</span><span class="r-val">当前</span></div><div class="kv"><div class="v">输入框旁的麦克风已支持语音输入（浏览器原生语音识别，无需配置；Chrome / Edge 效果最好）。语音朗读与实时语音对话仍需站长配置语音接口，暂未开启。</div></div></div>
     <div class="set-card">
       <div class="set-row"><span>后台对话</span>${toggleHtml('backgroundChat', settings.backgroundChat !== false, 'toggleB')}</div>
       <div class="set-row"><span>设为默认助手</span>${toggleHtml('defaultAssistant', !!settings.defaultAssistant, 'toggleB')}</div>
@@ -959,6 +1054,7 @@ async function renderLoginSettings(el) {
       <div class="set-row"><span>聊天模型</span><span class="r-val">${h ? (h.llm_configured ? '已配置' : '未配置') : '未知'}</span></div>
       <div class="set-row"><span>图片生成</span><span class="r-val">${h ? (h.image_configured ? '已配置' : '未配置') : '未知'}</span></div>
       <div class="set-row"><span>视频生成</span><span class="r-val">${h ? (h.video_configured ? '已配置' : '未配置') : '未知'}</span></div>
+      ${(h?.video_channels || []).map(ch => `<div class="set-row"><span>${esc(ch.label)}</span><span class="r-val">${ch.configured ? '已配置' : '未配置'}${ch.free ? ' · 免费额度' : ' · 付费'}</span></div>`).join('')}
       <div class="set-row"><span>微信登录</span><span class="r-val">${h ? (h.oauth_configured?.wechat ? '已配置' : '未配置') : '未知'}</span></div>
       <div class="set-row"><span>QQ 登录</span><span class="r-val">${h ? (h.oauth_configured?.qq ? '已配置' : '未配置') : '未知'}</span></div>
       <div class="set-row"><span>Google 登录</span><span class="r-val">${h ? (h.oauth_configured?.google ? '已配置' : '未配置') : '未知'}</span></div>
@@ -970,13 +1066,14 @@ async function renderLoginSettings(el) {
 // ---------- Plus / 豆包 ----------
 function renderPlus(el) {
   el.innerHTML = setTop('获取 Plus') + `
-    <div class="plus-hero"><h2>ChatGPT Plus</h2><p class="note">最强推理模型，每月 1000 次</p></div>
+    <div class="plus-hero"><h2>ChatGPT Plus</h2><p class="note">Fable 5.2 · GPT-5.5 · Opus 4.8 · Fusion 融合超强模型，每月 1000 次</p></div>
     <div class="set-card"><table class="plan-table">
       <tr><th></th><th>免费版</th><th>Plus ¥20/月</th></tr>
       <tr><td>每月次数</td><td>100 次</td><td>1000 次</td></tr>
-      <tr><td>推理模型</td><td>免费模型</td><td>Fable / Opus / Sonnet 5.5</td></tr>
+      <tr><td>推理模型</td><td>免费模型</td><td>Fable 5.2 / GPT-5.5 / Opus 4.8 / Fusion</td></tr>
       <tr><td>思考强度</td><td>标准</td><td>超高</td></tr>
-      <tr><td>图片质量</td><td>标准</td><td>更高质量</td></tr>
+      <tr><td>图片生成</td><td>Flux · 每月 20 张</td><td>Seedream / Nano Banana · 每月 200 张</td></tr>
+      <tr><td>视频生成</td><td>每月 3 条（免费渠道）</td><td>每月 30 条（Wan / LTX / Veo 多渠道聚合）</td></tr>
     </table></div>
     <button class="btn-wide blue" onclick="createOrder('plus','Plus ¥20/月')">升级至 Plus · ¥20/月</button>
     <button class="btn-wide" onclick="renderSettings('doubao')">看看豆包高级</button>
@@ -984,7 +1081,7 @@ function renderPlus(el) {
 }
 function renderDoubao(el) {
   el.innerHTML = setTop('豆包订阅') + `
-    <div class="plus-hero"><h2>豆包高级</h2><p class="note">每月 60000 额度 · 工作任务 2.1 Pro · 图片 Seedream 5.0 Pro · 视频 Seedance 2.5（单个视频最长 30 秒）</p></div>
+    <div class="plus-hero"><h2>豆包高级</h2><p class="note">每月 60000 额度 · 工作任务 2.1 Pro · 图片 Seedream / Nano Banana · 视频 Wan / LTX / Veo 多渠道聚合（每月 100 条，单个视频最长 30 秒）</p></div>
     <div class="set-card"><table class="plan-table">
       <tr><th></th><th>连续包月</th><th>连续包年</th></tr>
       <tr><td>价格</td><td>¥500 / 月</td><td>¥5088 / 年</td></tr>
@@ -993,7 +1090,7 @@ function renderDoubao(el) {
     </table></div>
     <button class="btn-wide blue" onclick="createOrder('doubao_month','豆包高级 · 连续包月 ¥500')">连续包月 ¥500</button>
     <button class="btn-wide" onclick="createOrder('doubao_year','豆包高级 · 连续包年 ¥5088')">连续包年 ¥5088</button>
-    <p class="note" style="text-align:center">视频模型需站长另配付费视频接口；未配置时视频生成功能会明确提示。</p>`;
+    <p class="note" style="text-align:center">视频走多渠道聚合（智谱 CogVideoX-Flash 免费 + Magic Hour 免费额度 + SiliconFlow Wan 2.2 + Replicate / fal / Veo 等），各渠道需站长配好 key；未配置的渠道会明确提示，不会假装能用。</p>`;
 }
 async function createOrder(plan, label) {
   try {
@@ -1011,8 +1108,10 @@ function renderAdmin(el) {
   el.innerHTML = setTop('管理后台') + `
     <div class="set-card"><div class="kv">
       <div class="v">管理后台独立于普通账号，需站长设置的管理员密码（ADMIN_PASSWORD）。</div>
-      <input class="f-input" id="apw" type="password" placeholder="管理员密码" style="margin-top:12px">
-      <button class="btn-wide" onclick="adminLogin()">进入</button>
+      <div id="adminLoginBox">
+        <input class="f-input" id="apw" type="password" placeholder="管理员密码" style="margin-top:12px">
+        <button class="btn-wide" onclick="adminLogin()">进入</button>
+      </div>
       <div id="adminList" style="margin-top:12px"></div>
     </div></div>`;
 }
@@ -1022,8 +1121,17 @@ async function adminLogin() {
   try {
     const d = await api('/api/admin/login', { method: 'POST', body: JSON.stringify({ password: $('#apw').value }) });
     adminToken = d.adminToken;
+    const box = $('#adminLoginBox');
+    if (box) box.style.display = 'none'; // 登录成功后收起密码输入框
     await renderAdminList();
   } catch (e) { toast(e.message); }
+}
+// 重新拉取当前账号信息（套餐开通后刷新顶栏和设置里的套餐标签，不用整页刷新）
+async function refreshMe() {
+  try {
+    const d = await api('/api/me');
+    if (d?.user) { me = d.user; if (d.usage) usage = d.usage; renderTopbar(); }
+  } catch (e) { /* 网络失败时保持旧显示，下次打开设置页再读 */ }
 }
 async function renderAdminList() {
   let list;
@@ -1052,6 +1160,7 @@ async function approveOrder(tok, id) {
   catch (e) { return toast(e.message); }
   toast('已开通' + (d.plan_until ? '，开通至 ' + new Date(d.plan_until).toLocaleDateString('zh-CN') : ''));
   await renderAdminList();
+  await refreshMe(); // 开通的是当前登录账号时，套餐标签立刻变 Plus，不用刷新页面
 }
 async function rejectOrder(tok, id) {
   if (!confirm('确定把这张付款单作废吗？作废后该用户不会开通。')) return;
