@@ -32,7 +32,7 @@
 
 免费档只放确实有免费额度的模型；Plus 档放 2026 年底真正最强的那批模型；视频只接真能出逼真会动视频的模型（带原生动作，带声音的优先），幻灯片、拼帧、图片平移一律不算视频。没配 key 的渠道返回 503“未配置”，不挂假名字、不伪造回答。
 
-### 免费聊天模型（无需绑卡，全部要 key——除了 Pollinations 匿名、OVHcloud 免 key）
+### 免费聊天模型（无需绑卡，全部要 key——除了 Pollinations 匿名）
 
 | 模型 | 渠道 | 免费额度 | 申请处 | key 环境变量 |
 |---|---|---|---|---|
@@ -44,7 +44,6 @@
 | Gemma 4 31B、Nemotron 3 Super | OpenRouter `:free` | 20 次/分钟、50 次/天 | openrouter.ai/keys | OPENROUTER_API_KEY |
 | Pollinations（GPT-OSS 120B） | Pollinations（GitHub 开源项目 pollinations/pollinations） | 匿名 100 次/天/IP | 无需 key；有 key 在 enter.pollinations.ai 领 | OPENAI_API_KEY |
 | GPT-4o、GPT-4o-mini、DeepSeek-R1、Llama 3.3 70B | **GitHub Models**（GitHub 自己的免费推理） | 低档 15 次/分钟、150 次/天；高档 10 次/分钟、50 次/天；推理模型 8–15 次/天；实验用途 | github.com/settings/tokens 新建 fine-grained PAT（勾选 models:read） | GITHUB_TOKEN |
-| GPT-OSS 120B、Llama 3.3 70B、Mistral Small 3.2、Qwen3 32B | **OVHcloud AI Endpoints**（**完全免 key、免注册、免绑卡**） | 匿名 2 次/分钟/IP/模型 | 不用申请 | （无） |
 | GLM-4.7-Flash、GLM-4-Flash | 智谱 BigModel（国内站） | 免费，200K 上下文 | open.bigmodel.cn | ZHIPU_API_KEY |
 | Qwen3 32B | SiliconFlow（硅基流动） | 注册赠金 ¥14（国内站）/ $1（国际站） | siliconflow.cn | SILICONFLOW_API_KEY |
 | Llama 3.1 70B、Mixtral 8x7B | glhf.chat | 免费不限量 | glhf.chat 邮箱注册 | GLHF_API_KEY |
@@ -83,6 +82,7 @@ Pollinations 真实代理：Flux 免费无需 key（每月上限：免费 20 张
 
 ### 调研过但未接入的 GitHub 开源免费 API 项目
 
+- **OVHcloud AI Endpoints（2026-12-01 线上实测已下线，已从模型列表移除）**：曾按第三方目录称“匿名 2 次/分钟/IP/模型、免 key”。真实端点验证：① 带占位符 `Authorization: Bearer anonymous` → 403 "Forbidden: authentication failed"；② 不带 Authorization 头时匿名确实能进（`GET /v1/models` 返回 200、33 个模型），但聊天接口在共享出口 IP 下持续 429（95 秒空闲后、从未调过的模型仍 429）；③ 有 key 的档要 Public Cloud 项目 + 绑支付方式、按量计费。另：`Qwen3-32B` 这个模型 ID 在 OVH 上不存在（404 model_not_found），真实 ID 是 `Qwen3.8-27B`。零 key 兜底只走 Pollinations。
 - **Puter（HeyPuter/puter，开源）**：浏览器端 puter.js 可免 key 调用 GPT-5.5、Claude Opus 5.5、Gemini 3.1 Pro 等 400+ 模型（User-Pays：每个用户自己的 Puter 账号承担费用，每月免费额度未公开数额）；但服务端 OpenAI 兼容端点（`api.puter.com/puterai/openai/v1`）免费账号调用会返回 `402 subscription_required`，必须开付费订阅，所以服务端无法用它做共享免费渠道。
 - **gpt4free（xtekky/gpt4free）**：抓取式免费调用，不可靠且有合规风险，不接。
 - **one-api / new-api（songquanpeng/one-api、Calcium-Ion/new-api）**：只是 API 网关，本身不提供免费额度，仍需自己配各家 key。

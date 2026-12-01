@@ -10,9 +10,7 @@
 //    NVIDIA NIM（Nemotron 3 Ultra，40 次/分钟，仅限测试评估）、ChatAnywhere（GPT-4o-mini，
 //    200 次/天，GitHub 开源项目 chatanywhere/GPT_API_free，免费 key 仅限个人非商业）、
 //    GitHub Models（GPT-4o / GPT-4o-mini / DeepSeek-R1 / Llama 3.3 70B，低档 150 次/天、
-//    高档 50 次/天、推理模型 8-15 次/天，只需一个 GitHub PAT，实验用途）、OVHcloud AI
-//    Endpoints（gpt-oss-120b / Llama 3.3 70B / Mistral-Small / Qwen3-32B，**完全免 key、
-//    免注册、免绑卡**，匿名 2 次/分钟/IP/模型）、Zhipu GLM（GLM-4.7-Flash 免费，200K 上下文）、
+//    高档 50 次/天、推理模型 8-15 次/天，只需一个 GitHub PAT，实验用途）、Zhipu GLM（GLM-4.7-Flash 免费，200K 上下文）、
 //    SiliconFlow（Qwen3-32B，注册赠金 ¥14 / $1）、glhf.chat（Llama 3.1 70B / Mixtral 8x7B，
 //    免费不限量）、SambaNova（Llama 3.3 70B / gpt-oss-120b，每模型 20 次/天）、
 //    Cloudflare Workers AI（Llama 3.3 70B / 3.1 8B，每天 10000 Neurons 免费额度）。
@@ -177,17 +175,20 @@ const MODELS = [
   { id: 'nvidia-nemotron-3-ultra', label: 'Nemotron 3 Ultra（免费）', tier: 'free', provider: 'nvidia', upstream: 'nvidia/nemotron-3-ultra', keyEnv: 'NVIDIA_API_KEY', note: 'NVIDIA NIM 免费：40 次/分钟（仅限测试评估）' },
   { id: 'chatanywhere-gpt-4o-mini', label: 'GPT-4o-mini（免费）', tier: 'free', provider: 'chatanywhere', upstream: 'gpt-4o-mini', keyEnv: 'CHATANYWHERE_API_KEY', note: 'ChatAnywhere 免费：200 次/天（仅限个人非商业）' },
   { id: 'pollinations-openai', label: 'Pollinations（免费）', tier: 'free', provider: 'openai-compatible', upstream: process.env.OPENAI_MODEL || 'openai', keyEnv: 'OPENAI_API_KEY', note: 'Pollinations：匿名 100 次/天' },
-  // ---- 第 2 轮（2026-12-01，GitHub 深挖）：GitHub Models、OVHcloud（免 key）、Zhipu、SiliconFlow、glhf、SambaNova、Cloudflare、OpenRouter 自动路由 ----
+  // ---- 第 2 轮（2026-12-01，GitHub 深挖）：GitHub Models、Zhipu、SiliconFlow、glhf、SambaNova、Cloudflare、OpenRouter 自动路由 ----
+  // OVHcloud 免 key 渠道同日线上实测不可用，已移除（见下文 OVH 注释）。
   // GitHub Models：GitHub 自己的免费推理（models.github.ai），一个带 models:read 的 PAT 即可，无需绑卡/付费 Copilot；实验用途。
   { id: 'github-gpt-4o', label: 'GitHub Models · GPT-4o（免费）', tier: 'free', provider: 'github', upstream: 'openai/gpt-4o', keyEnv: 'GITHUB_TOKEN', note: 'GitHub Models 免费：高档 50 次/天' },
   { id: 'github-gpt-4o-mini', label: 'GitHub Models · GPT-4o mini（免费）', tier: 'free', provider: 'github', upstream: 'openai/gpt-4o-mini', keyEnv: 'GITHUB_TOKEN', note: 'GitHub Models 免费：低档 150 次/天' },
   { id: 'github-deepseek-r1', label: 'GitHub Models · DeepSeek-R1 推理（免费）', tier: 'free', provider: 'github', upstream: 'deepseek/DeepSeek-R1', keyEnv: 'GITHUB_TOKEN', note: 'GitHub Models 免费：推理模型 8-15 次/天' },
   { id: 'github-llama-3.3-70b', label: 'GitHub Models · Llama 3.3 70B（免费）', tier: 'free', provider: 'github', upstream: 'meta/Llama-3.3-70B-Instruct', keyEnv: 'GITHUB_TOKEN', note: 'GitHub Models 免费：高档 50 次/天' },
-  // OVHcloud AI Endpoints：完全免 key、免注册、免绑卡，匿名 2 次/分钟/IP/模型。
-  { id: 'ovh-gpt-oss-120b', label: 'OVHcloud · GPT-OSS 120B（免 key）', tier: 'free', provider: 'ovh', upstream: 'gpt-oss-120b', keyEnv: null, note: 'OVHcloud 免费：免 key，2 次/分钟' },
-  { id: 'ovh-llama-3.3-70b', label: 'OVHcloud · Llama 3.3 70B（免 key）', tier: 'free', provider: 'ovh', upstream: 'Meta-Llama-3_3-70B-Instruct', keyEnv: null, note: 'OVHcloud 免费：免 key，2 次/分钟' },
-  { id: 'ovh-mistral-small', label: 'OVHcloud · Mistral Small 3.2（免 key）', tier: 'free', provider: 'ovh', upstream: 'Mistral-Small-3.2-24B-Instruct-2506', keyEnv: null, note: 'OVHcloud 免费：免 key，2 次/分钟' },
-  { id: 'ovh-qwen3-32b', label: 'OVHcloud · Qwen3 32B（免 key）', tier: 'free', provider: 'ovh', upstream: 'Qwen3-32B', keyEnv: null, note: 'OVHcloud 免费：免 key，2 次/分钟' },
+  // OVHcloud AI Endpoints（2026-12-01 线上实测已下线，已从列表移除）：
+//    ① 带占位符 Authorization: Bearer anonymous → 403 "Forbidden: authentication failed"；
+//    ② 不带 Authorization 头时匿名确实能进（GET /v1/models 返回 200），但聊天接口在共享出口 IP 下
+//       持续 429（2 次/分钟/IP/模型，95 秒空闲后、从未调过的模型仍 429）；
+//    ③ 有 key 的档要 Public Cloud 项目 + 绑支付方式，按量计费，不是免费渠道。
+//    另：Qwen3-32B 这个模型 ID 在 OVH 上不存在（404 model_not_found），真实 ID 是 Qwen3.8-27B。
+//    零 key 兜底只走 Pollinations（OPENAI_API_KEY，线上已验证能聊天）。
   // Zhipu（智谱）GLM：免费 Flash 模型，国内站 bigmodel.cn 领取。
   { id: 'zhipu-glm-4.7-flash', label: '智谱 · GLM-4.7-Flash（免费）', tier: 'free', provider: 'zhipu', upstream: 'glm-4.7-flash', keyEnv: 'ZHIPU_API_KEY', note: 'Zhipu 免费：200K 上下文' },
   { id: 'zhipu-glm-4-flash', label: '智谱 · GLM-4-Flash（免费）', tier: 'free', provider: 'zhipu', upstream: 'glm-4-flash-250414', keyEnv: 'ZHIPU_API_KEY', note: 'Zhipu 免费' },
@@ -307,12 +308,13 @@ async function callLLM(model, messages, thinking) {
   }
   // 通用 OpenAI 兼容渠道（Cerebras / NVIDIA NIM / ChatAnywhere 等开源免费 API 聚合项目），
   // 各自用自己的 base URL + keyEnv；没配 key 同样走 503 NOT_CONFIGURED。
-  // keyEnv 为 null 的渠道（如 OVHcloud）是完全免 key 的，Authorization 填占位符即可。
+  // 注意：免 key 渠道（keyEnv 为 null）不要发 Authorization 头——OVHcloud 实测：带占位符
+  // Bearer 会直接 403，匿名访问必须完全不带 Authorization 头（2026-12-01 真实端点验证）。
   const compat = OPENAI_COMPAT_PROVIDERS[provider];
   if (compat) {
     const base = (process.env[compat.baseEnv] || compat.base).replace(/\/$/, '');
-    const key = compat.keyEnv ? process.env[compat.keyEnv] : 'anonymous';
-    const { r, j } = await postJson(`${base}/chat/completions`, { Authorization: `Bearer ${key}` }, { model: model.upstream, messages: body, temperature: 0.7 });
+    const headers = compat.keyEnv ? { Authorization: `Bearer ${process.env[compat.keyEnv]}` } : {};
+    const { r, j } = await postJson(`${base}/chat/completions`, headers, { model: model.upstream, messages: body, temperature: 0.7 });
     if (!r.ok) return { status: r.status, error: 'UPSTREAM_ERROR', message: j?.error?.message || `${compat.label} 返回 ${r.status}` };
     return { status: 200, text: j.choices?.[0]?.message?.content || '', thinking: j.choices?.[0]?.message?.reasoning_content || '' };
   }
@@ -325,8 +327,9 @@ async function callLLM(model, messages, thinking) {
 //  - ChatAnywhere：GitHub 开源项目 chatanywhere/GPT_API_free，绑定 GitHub 领免费 key，
 //    200 次/天，免费 key 仅限个人非商业用途，公开对外服务请勿使用；
 //  - GitHub Models：models.github.ai，一个带 models:read 的 PAT 即可，无需绑卡/付费 Copilot；
-//  - OVHcloud AI Endpoints：oai.endpoints.kepler.ai.cloud.ovh.net，完全免 key、免注册、
-//    免绑卡，匿名 2 次/分钟/IP/模型；
+//  - OVHcloud AI Endpoints：2026-12-01 线上实测已下线，不在此列。带占位符 Bearer 返回 403；
+//    不带头时匿名能进，但聊天接口在共享出口 IP 下持续 429（2 次/分钟/IP/模型）；有 key 的档
+//    要 Public Cloud 项目 + 绑支付方式、按量计费。已从模型列表移除，零 key 兜底只走 Pollinations。
 //  - Zhipu（智谱）：open.bigmodel.cn，免费 Flash 模型（GLM-4.7-Flash 等），国内站 bigmodel.cn；
 //  - SiliconFlow（硅基流动）：api.siliconflow.cn，注册赠金 ¥14（国内站）/ $1（国际站），无需绑卡；
 //  - glhf.chat：邮箱注册、无需绑卡，Llama 3.1 70B / Mixtral 8x7B 免费不限量；
@@ -340,7 +343,6 @@ const OPENAI_COMPAT_PROVIDERS = {
   nvidia: { baseEnv: 'NVIDIA_BASE_URL', base: 'https://integrate.api.nvidia.com/v1', keyEnv: 'NVIDIA_API_KEY', label: 'NVIDIA NIM' },
   chatanywhere: { baseEnv: 'CHATANYWHERE_BASE_URL', base: 'https://api.chatanywhere.tech/v1', keyEnv: 'CHATANYWHERE_API_KEY', label: 'ChatAnywhere' },
   github: { baseEnv: 'GITHUB_BASE_URL', base: 'https://models.github.ai/inference', keyEnv: 'GITHUB_TOKEN', label: 'GitHub Models' },
-  ovh: { baseEnv: 'OVH_BASE_URL', base: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1', keyEnv: null, label: 'OVHcloud' },
   zhipu: { baseEnv: 'ZHIPU_BASE_URL', base: 'https://open.bigmodel.cn/api/paas/v4', keyEnv: 'ZHIPU_API_KEY', label: 'Zhipu' },
   siliconflow: { baseEnv: 'SILICONFLOW_BASE_URL', base: 'https://api.siliconflow.cn/v1', keyEnv: 'SILICONFLOW_API_KEY', label: 'SiliconFlow' },
   glhf: { baseEnv: 'GLHF_BASE_URL', base: 'https://glhf.chat/api/openai/v1', keyEnv: 'GLHF_API_KEY', label: 'glhf' },
@@ -640,7 +642,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   try {
-    if (req.method === 'GET' && p === '/api/health') return json(res, 200, { ok: true, name: '柯南AI 公开版', llm_provider: process.env.LLM_PROVIDER || null, llm_configured: !!(process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY || process.env.DEEPSEEK_API_KEY || process.env.CEREBRAS_API_KEY || process.env.NVIDIA_API_KEY || process.env.CHATANYWHERE_API_KEY || process.env.GITHUB_TOKEN || process.env.ZHIPU_API_KEY || process.env.SILICONFLOW_API_KEY || process.env.GLHF_API_KEY || process.env.SAMBANOVA_API_KEY || process.env.CLOUDFLARE_API_TOKEN || true /* OVHcloud 免 key 渠道始终可用 */), image_configured: true, video_configured: VIDEO_CHANNELS.some(ch => !!process.env[ch.keyEnv]), video_channels: VIDEO_CHANNELS.map(ch => ({ id: ch.id, label: ch.label, tier: ch.tier, free: ch.free, configured: !!process.env[ch.keyEnv] })), image_models: IMAGE_MODELS.map(m => ({ id: m.id, label: m.label, tier: m.tier, configured: m.id === 'flux' || m.id === 'horde-sd' ? true : m.provider === 'cloudflare' ? !!(process.env.CLOUDFLARE_API_TOKEN && process.env.CLOUDFLARE_ACCOUNT_ID) : m.provider === 'zhipu' ? !!process.env.ZHIPU_API_KEY : !!process.env.POLLINATIONS_API_KEY })), oauth_configured: { wechat: !!process.env.WECHAT_APPID, qq: !!process.env.QQ_APPID, google: !!process.env.GOOGLE_CLIENT_ID }, sms_configured: !!(process.env.ALIYUN_ACCESS_KEY_ID || process.env.TENCENT_SMS_SECRET_ID) });
+    if (req.method === 'GET' && p === '/api/health') return json(res, 200, { ok: true, name: '柯南AI 公开版', llm_provider: process.env.LLM_PROVIDER || null, llm_configured: !!(process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || process.env.OPENROUTER_API_KEY || process.env.DEEPSEEK_API_KEY || process.env.CEREBRAS_API_KEY || process.env.NVIDIA_API_KEY || process.env.CHATANYWHERE_API_KEY || process.env.GITHUB_TOKEN || process.env.ZHIPU_API_KEY || process.env.SILICONFLOW_API_KEY || process.env.GLHF_API_KEY || process.env.SAMBANOVA_API_KEY || process.env.CLOUDFLARE_API_TOKEN), image_configured: true, video_configured: VIDEO_CHANNELS.some(ch => !!process.env[ch.keyEnv]), video_channels: VIDEO_CHANNELS.map(ch => ({ id: ch.id, label: ch.label, tier: ch.tier, free: ch.free, configured: !!process.env[ch.keyEnv] })), image_models: IMAGE_MODELS.map(m => ({ id: m.id, label: m.label, tier: m.tier, configured: m.id === 'flux' || m.id === 'horde-sd' ? true : m.provider === 'cloudflare' ? !!(process.env.CLOUDFLARE_API_TOKEN && process.env.CLOUDFLARE_ACCOUNT_ID) : m.provider === 'zhipu' ? !!process.env.ZHIPU_API_KEY : !!process.env.POLLINATIONS_API_KEY })), oauth_configured: { wechat: !!process.env.WECHAT_APPID, qq: !!process.env.QQ_APPID, google: !!process.env.GOOGLE_CLIENT_ID }, sms_configured: !!(process.env.ALIYUN_ACCESS_KEY_ID || process.env.TENCENT_SMS_SECRET_ID) });
     if (req.method === 'GET' && p === '/api/models') return json(res, 200, { models: MODELS, imageModels: IMAGE_MODELS, videoChannels: VIDEO_CHANNELS.map(ch => ({ id: ch.id, label: ch.label, tier: ch.tier, free: ch.free, configured: !!process.env[ch.keyEnv] })) });
 
     // ---- 注册 / 登录（邮箱+密码；第一位注册用户 = 站长）----
